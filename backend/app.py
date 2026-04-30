@@ -6,6 +6,7 @@ import uuid
 import json
 import urllib.parse
 import zipfile
+import requests
 from PyPDF2 import PdfReader, PdfWriter, PdfMerger
 from PyPDF2._encryption import PasswordType
 
@@ -179,6 +180,103 @@ def pdf_decrypt(file_data, password):
     output.seek(0)
     return output.getvalue()
 
+def call_ai_api(provider, api_url, api_key, model, text):
+    headers = {
+        'Content-Type': 'application/json',
+    }
+    
+    summary_prompt = f"请用中文为以下内容生成一个简洁明了的摘要，重点突出主要观点和关键信息：\n\n{text}"
+    
+    if provider == 'openai':
+        headers['Authorization'] = f'Bearer {api_key}'
+        url = api_url if api_url else 'https://api.openai.com/v1/chat/completions'
+        payload = {
+            'model': model if model else 'gpt-3.5-turbo',
+            'messages': [
+                {'role': 'user', 'content': summary_prompt}
+            ],
+            'max_tokens': 1000,
+            'temperature': 0.7
+        }
+    elif provider == 'anthropic':
+        headers['x-api-key'] = api_key
+        headers['anthropic-version'] = '2023-06-01'
+        url = api_url if api_url else 'https://api.anthropic.com/v1/messages'
+        payload = {
+            'model': model if model else 'claude-3-opus-20240229',
+            'max_tokens': 1024,
+            'messages': [
+                {'role': 'user', 'content': summary_prompt}
+            ]
+        }
+    elif provider == 'azure':
+        headers['api-key'] = api_key
+        url = api_url
+        payload = {
+            'messages': [
+                {'role': 'user', 'content': summary_prompt}
+            ],
+            'max_tokens': 1000,
+            'temperature': 0.7
+        }
+    else:
+        headers['Authorization'] = f'Bearer {api_key}'
+        url = api_url
+        payload = {
+            'model': model,
+            'messages': [
+                {'role': 'user', 'content': summary_prompt}
+            ],
+            'max_tokens': 1000,
+            'temperature': 0.7
+        }
+    
+    response = requests.post(url, headers=headers, json=payload, timeout=120)
+    response.raise_for_status()
+    
+    result = response.json()
+    
+    if provider == 'anthropic':
+        return result.get('content', [{}])[0].get('text', '')
+    else:
+        return result.get('choices', [{}])[0].get('message', {}).get('content', '')
+
+def truncate_text_for_context(text, max_tokens=4000):
+    approx_chars_per_token = 1.5
+    max_chars = int(max_tokens * approx_chars_per_token)
+    
+    if len(text) <= max_chars:
+        return text
+    
+    return text[:max_chars] + "\n\n[内容已截断]"
+
+def pdf_ai_summarize(file_data, ai_config):
+    pdf_reader = PdfReader(io.BytesIO(file_data))
+    text = ""
+    for page in pdf_reader.pages:
+        extracted_text = page.extract_text()
+        if extracted_text:
+            text += extracted_text + "\n"
+    
+    if not text.strip():
+        raise ValueError("无法从PDF中提取文字内容")
+    
+    truncated_text = truncate_text_for_context(text)
+    
+    summary = call_ai_api(
+        provider=ai_config.get('provider'),
+        api_url=ai_config.get('api_url'),
+        api_key=ai_config.get('api_key'),
+        model=ai_config.get('model'),
+        text=truncated_text
+    )
+    
+    return {
+        'original_text': text,
+        'summary': summary,
+        'page_count': len(pdf_reader.pages)
+    }
+
 @app.route('/api/upload', methods=['POST'])
 def upload_file():
     if 'file' not in request.files:
@@ -294,12 +392,17 @@ def get_job_status(job_id):
     if not job:
         return jsonify({'error': 'Job not found'}), 404
     
-    return jsonify({
+    response = {
         'job_id': job_id,
         'status': job['status'],
         'progress': job['progress'],
         'error': job['error']
-    })
+    }
+    
+    if job['status'] == 'completed' and job.get('result'):
+        response['result'] = job['result']
+    
+    return jsonify(response)
 
 @app.route('/api/download/<job_id>', methods=['GET'])
 def download_file(job_id):
@@ -645,6 +748,53 @@ def pdf_info_api(file_id):
         return jsonify(info)
     except Exception as e:
         return jsonify({'error': str(e)}), 500
+
+@app.route('/api/pdf/ai_summarize', methods=['POST'])
+def pdf_ai_summarize_api():
+    data = request.json
+    file_id = data.get('file_id')
+    ai_config = data.get('ai_config', {})
+    
+    if not file_id:
+        return jsonify({'error': '缺少文件ID'}), 400
+    
+    if not ai_config.get('api_key'):
+        return jsonify({'error': '缺少API密钥'}), 400
+    
+    if file_id not in file_storage:
+        return jsonify({'error': '文件不存在'}), 404
+    
+    job_id = conversion_jobs.create_job(file_id)
+    conversion_jobs.update_progress(job_id, 10)
+    conversion_jobs.set_status(job_id, 'processing')
+    
+    try:
+        file_data = file_storage[file_id]['content']
+        
+        conversion_jobs.update_progress(job_id, 30)
+        
+        result = pdf_ai_summarize(file_data, ai_config)
+        
+        conversion_jobs.update_progress(job_id, 100)
+        
+        conversion_jobs.set_status(job_id, 'completed', result={
+            'summary': result['summary'],
+            'original_text': result['original_text'],
+            'page_count': result['page_count']
+        })
+        
+        return jsonify({
+            'job_id': job_id,
+            'status': 'completed'
+        })
+        
+    except Exception as e:
+        conversion_jobs.set_status(job_id, 'failed', error=str(e))
+        return jsonify({
+            'job_id': job_id,
+            'status': 'failed',
+            'error': str(e)
+        }), 500
 
 if __name__ == '__main__':
     app.run(debug=True, host='0.0.0.0', port=5000)

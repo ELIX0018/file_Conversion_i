@@ -154,6 +154,54 @@
             </div>
           </div>
 
+          <!-- PDF AI总结模式 -->
+          <div class="pdf-options ai-config-section" v-if="selectedMode === 'pdf_ai_summarize'">
+            <div class="option-info">
+              <p>请配置AI服务信息，系统将自动提取PDF内容并发送给AI生成摘要。</p>
+            </div>
+            <div class="ai-config-form">
+              <div class="form-group">
+                <label>AI提供商：</label>
+                <select v-model="aiConfig.provider" class="form-select">
+                  <option value="openai">OpenAI</option>
+                  <option value="anthropic">Anthropic (Claude)</option>
+                  <option value="azure">Azure OpenAI</option>
+                  <option value="custom">自定义</option>
+                </select>
+              </div>
+              <div class="form-group">
+                <label>API地址：</label>
+                <input 
+                  type="text" 
+                  v-model="aiConfig.apiUrl" 
+                  :placeholder="getApiUrlPlaceholder()"
+                  class="form-input"
+                />
+                <p class="form-hint">留空则使用默认API地址</p>
+              </div>
+              <div class="form-group">
+                <label>API Key：</label>
+                <input 
+                  type="password" 
+                  v-model="aiConfig.apiKey" 
+                  placeholder="请输入您的API Key"
+                  class="form-input"
+                />
+                <p class="form-hint error" v-if="!aiConfig.apiKey.trim()">API Key 为必填项</p>
+              </div>
+              <div class="form-group">
+                <label>模型名称：</label>
+                <input 
+                  type="text" 
+                  v-model="aiConfig.model" 
+                  :placeholder="getModelPlaceholder()"
+                  class="form-input"
+                />
+                <p class="form-hint">留空则使用默认模型</p>
+              </div>
+            </div>
+          </div>
+
           <div class="upload-zone" @click="triggerUpload" @dragover.prevent @drop.prevent="handleDrop">
             <input 
               type="file" 
@@ -226,6 +274,40 @@
               </button>
             </div>
           </div>
+
+          <!-- AI总结结果展示 -->
+          <div class="summary-result" v-if="summaryResult">
+            <h3>AI总结结果</h3>
+            <div class="summary-info">
+              <span class="summary-pages">共 {{ summaryResult.page_count }} 页</span>
+            </div>
+            <div class="summary-content">
+              <h4>摘要：</h4>
+              <div class="summary-text">
+                <pre>{{ summaryResult.summary }}</pre>
+              </div>
+            </div>
+            <div class="summary-original" v-if="showOriginalText">
+              <h4>原文：</h4>
+              <div class="original-text">
+                <pre>{{ summaryResult.original_text }}</pre>
+              </div>
+            </div>
+            <div class="summary-actions">
+              <button 
+                class="toggle-original-btn" 
+                @click="showOriginalText = !showOriginalText"
+              >
+                {{ showOriginalText ? '隐藏原文' : '查看原文' }}
+              </button>
+              <button 
+                class="copy-summary-btn" 
+                @click="copySummary"
+              >
+                复制摘要
+              </button>
+            </div>
+          </div>
         </div>
 
         <div class="no-mode-selected" v-else>
@@ -259,6 +341,14 @@ export default {
       decryptPassword: '',
       errorMessage: '',
       successMessage: '',
+      aiConfig: {
+        provider: 'openai',
+        apiUrl: '',
+        apiKey: '',
+        model: ''
+      },
+      summaryResult: null,
+      showOriginalText: false,
       tableModes: [
         { value: 'excel_to_csv', label: 'Excel 转 CSV' },
         { value: 'csv_to_excel', label: 'CSV 转 Excel' },
@@ -273,7 +363,8 @@ export default {
         { value: 'pdf_extract', label: 'PDF 提取页面' },
         { value: 'pdf_delete', label: 'PDF 删除页面' },
         { value: 'pdf_encrypt', label: 'PDF 加密' },
-        { value: 'pdf_decrypt', label: 'PDF 解密' }
+        { value: 'pdf_decrypt', label: 'PDF 解密' },
+        { value: 'pdf_ai_summarize', label: 'PDF AI总结' }
       ]
     }
   },
@@ -297,7 +388,8 @@ export default {
         'pdf_extract': '.pdf',
         'pdf_delete': '.pdf',
         'pdf_encrypt': '.pdf',
-        'pdf_decrypt': '.pdf'
+        'pdf_decrypt': '.pdf',
+        'pdf_ai_summarize': '.pdf'
       }
       return typeMap[this.selectedMode] || ''
     },
@@ -315,7 +407,8 @@ export default {
         'pdf_extract': 'PDF (.pdf)',
         'pdf_delete': 'PDF (.pdf)',
         'pdf_encrypt': 'PDF (.pdf)',
-        'pdf_decrypt': 'PDF (.pdf)'
+        'pdf_decrypt': 'PDF (.pdf)',
+        'pdf_ai_summarize': 'PDF (.pdf)'
       }
       return typeMap[this.selectedMode] || ''
     },
@@ -338,6 +431,9 @@ export default {
       if (this.selectedMode === 'pdf_decrypt') {
         return this.decryptPassword !== ''
       }
+      if (this.selectedMode === 'pdf_ai_summarize') {
+        return this.aiConfig.apiKey.trim() !== ''
+      }
       return true
     }
   },
@@ -355,6 +451,8 @@ export default {
       this.encryptPassword = ''
       this.encryptPasswordConfirm = ''
       this.decryptPassword = ''
+      this.summaryResult = null
+      this.showOriginalText = false
     },
     triggerUpload() {
       this.$refs.fileInput.click()
@@ -511,19 +609,26 @@ export default {
       try {
         if (this.selectedMode === 'pdf_merge') {
           await this.handlePdfMerge()
+          this.showSuccess('处理完成，文件已自动下载')
         } else if (this.selectedMode === 'pdf_extract') {
           await this.handlePdfExtract()
+          this.showSuccess('处理完成，文件已自动下载')
         } else if (this.selectedMode === 'pdf_delete') {
           await this.handlePdfDelete()
+          this.showSuccess('处理完成，文件已自动下载')
         } else if (this.selectedMode === 'pdf_encrypt') {
           await this.handlePdfEncrypt()
+          this.showSuccess('处理完成，文件已自动下载')
         } else if (this.selectedMode === 'pdf_decrypt') {
           await this.handlePdfDecrypt()
+          this.showSuccess('处理完成，文件已自动下载')
+        } else if (this.selectedMode === 'pdf_ai_summarize') {
+          await this.handlePdfAiSummarize()
+          this.showSuccess('AI总结完成')
         } else {
           await this.handleStandardConversion()
+          this.showSuccess('处理完成，文件已自动下载')
         }
-        
-        this.showSuccess('处理完成，文件已自动下载')
       } catch (error) {
         console.error('Conversion error:', error)
         let errorMsg = '处理失败'
@@ -695,6 +800,55 @@ export default {
         throw error
       }
     },
+    async handlePdfAiSummarize() {
+      const fileItem = this.uploadedFiles[0]
+      fileItem.status = 'processing'
+
+      try {
+        const uploadResponse = await this.uploadFile(fileItem.file)
+        fileItem.fileId = uploadResponse.data.file_id
+        this.totalProgress = 30
+
+        const summarizeResponse = await axios.post('/api/pdf/ai_summarize', {
+          file_id: fileItem.fileId,
+          ai_config: this.aiConfig
+        })
+
+        this.totalProgress = 70
+        const jobId = summarizeResponse.data.job_id
+        const result = await this.waitForCompletionWithResult(jobId)
+        
+        this.summaryResult = result
+        
+        fileItem.status = 'success'
+        this.totalProgress = 100
+      } catch (error) {
+        fileItem.status = 'error'
+        throw error
+      }
+    },
+    async waitForCompletionWithResult(jobId) {
+      return new Promise((resolve, reject) => {
+        const checkStatus = async () => {
+          try {
+            const response = await axios.get(`/api/job/${jobId}`)
+            const data = response.data
+            
+            if (data.status === 'completed') {
+              resolve(data.result)
+            } else if (data.status === 'failed') {
+              reject(new Error(data.error || '处理失败'))
+            } else {
+              setTimeout(checkStatus, 500)
+            }
+          } catch (error) {
+            reject(error)
+          }
+        }
+        
+        setTimeout(checkStatus, 1000)
+      })
+    },
     async handleStandardConversion() {
       for (let i = 0; i < this.uploadedFiles.length; i++) {
         const fileItem = this.uploadedFiles[i]
@@ -802,6 +956,40 @@ export default {
       this.isConverting = false
       this.errorMessage = ''
       this.successMessage = ''
+    },
+    getApiUrlPlaceholder() {
+      const placeholders = {
+        'openai': 'https://api.openai.com/v1/chat/completions',
+        'anthropic': 'https://api.anthropic.com/v1/messages',
+        'azure': 'https://{resource}.openai.azure.com/openai/deployments/{deployment}/chat/completions?api-version=2024-02-15-preview',
+        'custom': '例如：https://api.example.com/v1/chat/completions'
+      }
+      return placeholders[this.aiConfig.provider] || ''
+    },
+    getModelPlaceholder() {
+      const placeholders = {
+        'openai': 'gpt-3.5-turbo',
+        'anthropic': 'claude-3-opus-20240229',
+        'azure': '（部署名称已在URL中指定）',
+        'custom': '例如：gpt-4'
+      }
+      return placeholders[this.aiConfig.provider] || ''
+    },
+    async copySummary() {
+      if (!this.summaryResult) return
+      
+      try {
+        await navigator.clipboard.writeText(this.summaryResult.summary)
+        this.showSuccess('摘要已复制到剪贴板')
+      } catch (error) {
+        const textarea = document.createElement('textarea')
+        textarea.value = this.summaryResult.summary
+        document.body.appendChild(textarea)
+        textarea.select()
+        document.execCommand('copy')
+        document.body.removeChild(textarea)
+        this.showSuccess('摘要已复制到剪贴板')
+      }
     }
   }
 }

@@ -180,6 +180,16 @@ def pdf_decrypt(file_data, password):
     output.seek(0)
     return output.getvalue()
 
+def get_ai_config_value(ai_config, key, default=None):
+    snake_case = key
+    camel_case = ''.join([key.split('_')[0]] + [word.capitalize() for word in key.split('_')[1:]])
+    
+    if snake_case in ai_config:
+        return ai_config[snake_case]
+    if camel_case in ai_config:
+        return ai_config[camel_case]
+    return default
+
 def call_ai_api(provider, api_url, api_key, model, text):
     headers = {
         'Content-Type': 'application/json',
@@ -264,10 +274,10 @@ def pdf_ai_summarize(file_data, ai_config):
     truncated_text = truncate_text_for_context(text)
     
     summary = call_ai_api(
-        provider=ai_config.get('provider'),
-        api_url=ai_config.get('api_url'),
-        api_key=ai_config.get('api_key'),
-        model=ai_config.get('model'),
+        provider=get_ai_config_value(ai_config, 'provider', 'openai'),
+        api_url=get_ai_config_value(ai_config, 'api_url'),
+        api_key=get_ai_config_value(ai_config, 'api_key'),
+        model=get_ai_config_value(ai_config, 'model'),
         text=truncated_text
     )
     
@@ -758,7 +768,8 @@ def pdf_ai_summarize_api():
     if not file_id:
         return jsonify({'error': '缺少文件ID'}), 400
     
-    if not ai_config.get('api_key'):
+    api_key = get_ai_config_value(ai_config, 'api_key')
+    if not api_key:
         return jsonify({'error': '缺少API密钥'}), 400
     
     if file_id not in file_storage:

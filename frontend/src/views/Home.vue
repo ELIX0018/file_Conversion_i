@@ -632,7 +632,20 @@ export default {
       } catch (error) {
         console.error('Conversion error:', error)
         let errorMsg = '处理失败'
-        if (error.message) {
+        
+        if (error.response) {
+          if (error.response.data && error.response.data.error) {
+            errorMsg = error.response.data.error
+          } else if (error.response.status === 400) {
+            errorMsg = '请求参数错误，请检查输入'
+          } else if (error.response.status === 404) {
+            errorMsg = '资源不存在'
+          } else if (error.response.status === 500) {
+            errorMsg = '服务器内部错误'
+          } else {
+            errorMsg = `请求失败: ${error.response.status}`
+          }
+        } else if (error.message) {
           if (error.message.includes('密码错误') || error.message.includes('password')) {
             errorMsg = '密码错误，请检查密码是否正确'
           } else if (error.message.includes('范围') || error.message.includes('page')) {
@@ -641,6 +654,7 @@ export default {
             errorMsg = `处理失败: ${error.message}`
           }
         }
+        
         this.showError(errorMsg)
       }
 

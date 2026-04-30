@@ -52,6 +52,108 @@
         </div>
 
         <div class="upload-section" v-if="selectedMode">
+          <!-- 错误提示 -->
+          <div class="error-message" v-if="errorMessage">
+            <span class="error-icon">⚠️</span>
+            <span class="error-text">{{ errorMessage }}</span>
+            <button class="error-close" @click="clearError">×</button>
+          </div>
+
+          <!-- 成功提示 -->
+          <div class="success-message" v-if="successMessage">
+            <span class="success-icon">✓</span>
+            <span class="success-text">{{ successMessage }}</span>
+            <button class="success-close" @click="clearSuccess">×</button>
+          </div>
+
+          <!-- PDF合并模式 - 支持排序 -->
+          <div class="pdf-options" v-if="selectedMode === 'pdf_merge'">
+            <div class="option-info">
+              <p>上传多个PDF文件，按列表顺序合并。拖拽文件可调整顺序。</p>
+            </div>
+          </div>
+
+          <!-- PDF提取模式 - 页码选择 -->
+          <div class="pdf-options" v-if="selectedMode === 'pdf_extract'">
+            <div class="option-group">
+              <label>
+                <input type="radio" v-model="extractMode" value="range" />
+                提取指定页码
+              </label>
+              <label>
+                <input type="radio" v-model="extractMode" value="all" />
+                提取所有页面（每页单独保存）
+              </label>
+            </div>
+            <div class="page-input-group" v-if="extractMode === 'range'">
+              <label>输入页码（用逗号分隔，如：1,3,5-7）：</label>
+              <input 
+                type="text" 
+                v-model="pageNumbers" 
+                placeholder="例如：1,3,5-7"
+                class="page-input"
+              />
+              <p class="page-hint" v-if="uploadedFiles[0]?.pageInfo">
+                该PDF共 {{ uploadedFiles[0].pageInfo.pageCount }} 页
+              </p>
+            </div>
+          </div>
+
+          <!-- PDF删除页面模式 -->
+          <div class="pdf-options" v-if="selectedMode === 'pdf_delete'">
+            <div class="page-input-group">
+              <label>输入要删除的页码（用逗号分隔，如：1,3,5-7）：</label>
+              <input 
+                type="text" 
+                v-model="deletePageNumbers" 
+                placeholder="例如：1,3,5-7"
+                class="page-input"
+              />
+              <p class="page-hint" v-if="uploadedFiles[0]?.pageInfo">
+                该PDF共 {{ uploadedFiles[0].pageInfo.pageCount }} 页
+              </p>
+            </div>
+          </div>
+
+          <!-- PDF加密模式 -->
+          <div class="pdf-options" v-if="selectedMode === 'pdf_encrypt'">
+            <div class="password-input-group">
+              <label>设置密码：</label>
+              <input 
+                type="password" 
+                v-model="encryptPassword" 
+                placeholder="请输入密码"
+                class="password-input"
+              />
+              <label>确认密码：</label>
+              <input 
+                type="password" 
+                v-model="encryptPasswordConfirm" 
+                placeholder="请再次输入密码"
+                class="password-input"
+              />
+              <p class="password-hint error" v-if="encryptPassword && encryptPassword !== encryptPasswordConfirm">
+                两次输入的密码不一致
+              </p>
+            </div>
+          </div>
+
+          <!-- PDF解密模式 -->
+          <div class="pdf-options" v-if="selectedMode === 'pdf_decrypt'">
+            <div class="password-input-group">
+              <label>输入密码：</label>
+              <input 
+                type="password" 
+                v-model="decryptPassword" 
+                placeholder="请输入PDF密码"
+                class="password-input"
+              />
+              <p class="page-hint" v-if="uploadedFiles[0]?.pageInfo?.isEncrypted">
+                该PDF已加密
+              </p>
+            </div>
+          </div>
+
           <div class="upload-zone" @click="triggerUpload" @dragover.prevent @drop.prevent="handleDrop">
             <input 
               type="file" 
@@ -74,16 +176,26 @@
                 :key="index"
                 class="file-item"
                 :class="{ 'processing': file.status === 'processing', 'success': file.status === 'success', 'error': file.status === 'error' }"
+                draggable="true"
+                @dragstart="handleDragStart(index)"
+                @dragover.prevent
+                @drop.prevent="handleDropOnItem(index)"
               >
+                <div class="file-handle" v-if="selectedMode === 'pdf_merge' && file.status === 'pending'">⋮⋮</div>
                 <div class="file-info">
                   <span class="file-name">{{ file.name }}</span>
                   <span class="file-size">{{ formatFileSize(file.size) }}</span>
+                  <span class="file-order" v-if="selectedMode === 'pdf_merge'">第 {{ index + 1 }} 个</span>
+                  <span class="file-page-info" v-if="file.pageInfo">
+                    共 {{ file.pageInfo.pageCount }} 页
+                    <span v-if="file.pageInfo.isEncrypted">（已加密）</span>
+                  </span>
                 </div>
                 <div class="file-status">
-                  <span v-if="file.status === 'pending'">等待转换</span>
-                  <span v-if="file.status === 'processing'" class="processing-text">转换中...</span>
-                  <span v-if="file.status === 'success'" class="success-text">✓ 转换成功</span>
-                  <span v-if="file.status === 'error'" class="error-text">✗ 转换失败</span>
+                  <span v-if="file.status === 'pending'">等待处理</span>
+                  <span v-if="file.status === 'processing'" class="processing-text">处理中...</span>
+                  <span v-if="file.status === 'success'" class="success-text">✓ 处理成功</span>
+                  <span v-if="file.status === 'error'" class="error-text">✗ 处理失败</span>
                 </div>
                 <button class="remove-btn" v-if="file.status === 'pending'" @click="removeFile(index)">×</button>
               </div>
@@ -99,11 +211,11 @@
             <div class="action-buttons">
               <button 
                 class="convert-btn" 
-                :disabled="isConverting || uploadedFiles.length === 0"
+                :disabled="isConverting || uploadedFiles.length === 0 || !canStartConversion"
                 @click="startConversion"
               >
-                <span v-if="!isConverting">开始转换</span>
-                <span v-if="isConverting">转换中...</span>
+                <span v-if="!isConverting">开始处理</span>
+                <span v-if="isConverting">处理中...</span>
               </button>
               <button 
                 class="clear-btn" 
@@ -138,6 +250,15 @@ export default {
       uploadedFiles: [],
       isConverting: false,
       totalProgress: 0,
+      dragIndex: null,
+      extractMode: 'range',
+      pageNumbers: '',
+      deletePageNumbers: '',
+      encryptPassword: '',
+      encryptPasswordConfirm: '',
+      decryptPassword: '',
+      errorMessage: '',
+      successMessage: '',
       tableModes: [
         { value: 'excel_to_csv', label: 'Excel 转 CSV' },
         { value: 'csv_to_excel', label: 'CSV 转 Excel' },
@@ -147,7 +268,12 @@ export default {
         { value: 'json_to_csv', label: 'JSON 转 CSV' }
       ],
       pdfModes: [
-        { value: 'pdf_to_text', label: 'PDF 提取文字' }
+        { value: 'pdf_to_text', label: 'PDF 提取文字' },
+        { value: 'pdf_merge', label: 'PDF 合并' },
+        { value: 'pdf_extract', label: 'PDF 提取页面' },
+        { value: 'pdf_delete', label: 'PDF 删除页面' },
+        { value: 'pdf_encrypt', label: 'PDF 加密' },
+        { value: 'pdf_decrypt', label: 'PDF 解密' }
       ]
     }
   },
@@ -166,7 +292,12 @@ export default {
         'json_to_excel': '.json',
         'csv_to_json': '.csv',
         'json_to_csv': '.json',
-        'pdf_to_text': '.pdf'
+        'pdf_to_text': '.pdf',
+        'pdf_merge': '.pdf',
+        'pdf_extract': '.pdf',
+        'pdf_delete': '.pdf',
+        'pdf_encrypt': '.pdf',
+        'pdf_decrypt': '.pdf'
       }
       return typeMap[this.selectedMode] || ''
     },
@@ -179,9 +310,35 @@ export default {
         'json_to_excel': 'JSON (.json)',
         'csv_to_json': 'CSV (.csv)',
         'json_to_csv': 'JSON (.json)',
-        'pdf_to_text': 'PDF (.pdf)'
+        'pdf_to_text': 'PDF (.pdf)',
+        'pdf_merge': 'PDF (.pdf)',
+        'pdf_extract': 'PDF (.pdf)',
+        'pdf_delete': 'PDF (.pdf)',
+        'pdf_encrypt': 'PDF (.pdf)',
+        'pdf_decrypt': 'PDF (.pdf)'
       }
       return typeMap[this.selectedMode] || ''
+    },
+    canStartConversion() {
+      if (this.selectedMode === 'pdf_merge') {
+        return this.uploadedFiles.length >= 2
+      }
+      if (this.selectedMode === 'pdf_extract') {
+        if (this.extractMode === 'range') {
+          return this.pageNumbers.trim() !== ''
+        }
+        return true
+      }
+      if (this.selectedMode === 'pdf_delete') {
+        return this.deletePageNumbers.trim() !== ''
+      }
+      if (this.selectedMode === 'pdf_encrypt') {
+        return this.encryptPassword !== '' && this.encryptPassword === this.encryptPasswordConfirm
+      }
+      if (this.selectedMode === 'pdf_decrypt') {
+        return this.decryptPassword !== ''
+      }
+      return true
     }
   },
   methods: {
@@ -192,6 +349,12 @@ export default {
       this.selectedMode = mode
       this.isSidebarOpen = false
       this.clearAll()
+      this.extractMode = 'range'
+      this.pageNumbers = ''
+      this.deletePageNumbers = ''
+      this.encryptPassword = ''
+      this.encryptPasswordConfirm = ''
+      this.decryptPassword = ''
     },
     triggerUpload() {
       this.$refs.fileInput.click()
@@ -205,18 +368,52 @@ export default {
       const files = event.dataTransfer.files
       this.addFiles(files)
     },
-    addFiles(files) {
+    handleDragStart(index) {
+      this.dragIndex = index
+    },
+    handleDropOnItem(targetIndex) {
+      if (this.dragIndex !== null && this.dragIndex !== targetIndex) {
+        const file = this.uploadedFiles.splice(this.dragIndex, 1)[0]
+        this.uploadedFiles.splice(targetIndex, 0, file)
+      }
+      this.dragIndex = null
+    },
+    async addFiles(files) {
       for (let file of files) {
         if (this.validateFile(file)) {
-          this.uploadedFiles.push({
+          const fileItem = {
             file: file,
             name: file.name,
             size: file.size,
             status: 'pending',
             fileId: null,
-            jobId: null
-          })
+            jobId: null,
+            pageInfo: null
+          }
+          this.uploadedFiles.push(fileItem)
+          
+          if (this.selectedMode?.startsWith('pdf_')) {
+            await this.loadPdfInfo(fileItem)
+          }
         }
+      }
+    },
+    async loadPdfInfo(fileItem) {
+      try {
+        const uploadResponse = await this.uploadFile(fileItem.file)
+        const tempFileId = uploadResponse.data.file_id
+        
+        const infoResponse = await axios.get(`/api/pdf/info/${tempFileId}`)
+        
+        fileItem.pageInfo = {
+          pageCount: infoResponse.data.page_count,
+          isEncrypted: infoResponse.data.is_encrypted
+        }
+        
+        await axios.delete(`/api/cleanup/${tempFileId}`)
+        
+      } catch (error) {
+        console.error('获取PDF信息失败:', error)
       }
     },
     validateFile(file) {
@@ -234,12 +431,271 @@ export default {
       const i = Math.floor(Math.log(bytes) / Math.log(k))
       return parseFloat((bytes / Math.pow(k, i)).toFixed(2)) + ' ' + sizes[i]
     },
+    parsePageNumbers(input) {
+      const pages = new Set()
+      const parts = input.split(',')
+      
+      for (let part of parts) {
+        part = part.trim()
+        if (part.includes('-')) {
+          const [start, end] = part.split('-').map(n => parseInt(n.trim()))
+          if (!isNaN(start) && !isNaN(end) && start <= end) {
+            for (let i = start; i <= end; i++) {
+              pages.add(i)
+            }
+          }
+        } else {
+          const num = parseInt(part)
+          if (!isNaN(num)) {
+            pages.add(num)
+          }
+        }
+      }
+      
+      return Array.from(pages).sort((a, b) => a - b)
+    },
+    validatePageNumbers(pages, maxPage) {
+      const invalidPages = pages.filter(p => p < 1 || p > maxPage)
+      return {
+        valid: invalidPages.length === 0,
+        invalidPages: invalidPages
+      }
+    },
+    showError(message) {
+      this.errorMessage = message
+      this.successMessage = ''
+    },
+    showSuccess(message) {
+      this.successMessage = message
+      this.errorMessage = ''
+    },
+    clearError() {
+      this.errorMessage = ''
+    },
+    clearSuccess() {
+      this.successMessage = ''
+    },
     async startConversion() {
       if (this.uploadedFiles.length === 0 || this.isConverting) return
+      
+      this.clearError()
+      this.clearSuccess()
+
+      if (this.selectedMode === 'pdf_extract' && this.extractMode === 'range') {
+        const fileItem = this.uploadedFiles[0]
+        if (fileItem.pageInfo) {
+          const pages = this.parsePageNumbers(this.pageNumbers)
+          const validation = this.validatePageNumbers(pages, fileItem.pageInfo.pageCount)
+          if (!validation.valid) {
+            this.showError(`页码 ${validation.invalidPages.join(', ')} 超出范围，该PDF共 ${fileItem.pageInfo.pageCount} 页`)
+            return
+          }
+        }
+      }
+
+      if (this.selectedMode === 'pdf_delete') {
+        const fileItem = this.uploadedFiles[0]
+        if (fileItem.pageInfo) {
+          const pages = this.parsePageNumbers(this.deletePageNumbers)
+          const validation = this.validatePageNumbers(pages, fileItem.pageInfo.pageCount)
+          if (!validation.valid) {
+            this.showError(`页码 ${validation.invalidPages.join(', ')} 超出范围，该PDF共 ${fileItem.pageInfo.pageCount} 页`)
+            return
+          }
+        }
+      }
 
       this.isConverting = true
       this.totalProgress = 0
 
+      try {
+        if (this.selectedMode === 'pdf_merge') {
+          await this.handlePdfMerge()
+        } else if (this.selectedMode === 'pdf_extract') {
+          await this.handlePdfExtract()
+        } else if (this.selectedMode === 'pdf_delete') {
+          await this.handlePdfDelete()
+        } else if (this.selectedMode === 'pdf_encrypt') {
+          await this.handlePdfEncrypt()
+        } else if (this.selectedMode === 'pdf_decrypt') {
+          await this.handlePdfDecrypt()
+        } else {
+          await this.handleStandardConversion()
+        }
+        
+        this.showSuccess('处理完成，文件已自动下载')
+      } catch (error) {
+        console.error('Conversion error:', error)
+        let errorMsg = '处理失败'
+        if (error.message) {
+          if (error.message.includes('密码错误') || error.message.includes('password')) {
+            errorMsg = '密码错误，请检查密码是否正确'
+          } else if (error.message.includes('范围') || error.message.includes('page')) {
+            errorMsg = error.message
+          } else {
+            errorMsg = `处理失败: ${error.message}`
+          }
+        }
+        this.showError(errorMsg)
+      }
+
+      this.isConverting = false
+    },
+    async handlePdfMerge() {
+      const fileIds = []
+      
+      for (let i = 0; i < this.uploadedFiles.length; i++) {
+        const fileItem = this.uploadedFiles[i]
+        fileItem.status = 'processing'
+        
+        try {
+          const uploadResponse = await this.uploadFile(fileItem.file)
+          fileItem.fileId = uploadResponse.data.file_id
+          fileIds.push(fileItem.fileId)
+          
+          this.totalProgress = Math.round(((i + 1) / (this.uploadedFiles.length + 1)) * 100)
+        } catch (error) {
+          fileItem.status = 'error'
+          throw error
+        }
+      }
+
+      this.totalProgress = 80
+
+      try {
+        const mergeResponse = await axios.post('/api/pdf/merge', {
+          file_ids: fileIds
+        })
+        
+        const jobId = mergeResponse.data.job_id
+        await this.waitForCompletion(jobId)
+        await this.downloadFile(jobId)
+        
+        for (let fileItem of this.uploadedFiles) {
+          fileItem.status = 'success'
+        }
+        
+        this.totalProgress = 100
+      } catch (error) {
+        for (let fileItem of this.uploadedFiles) {
+          if (fileItem.status === 'processing') {
+            fileItem.status = 'error'
+          }
+        }
+        throw error
+      }
+    },
+    async handlePdfExtract() {
+      const fileItem = this.uploadedFiles[0]
+      fileItem.status = 'processing'
+
+      try {
+        const uploadResponse = await this.uploadFile(fileItem.file)
+        fileItem.fileId = uploadResponse.data.file_id
+        this.totalProgress = 30
+
+        const pages = this.extractMode === 'range' ? this.parsePageNumbers(this.pageNumbers) : []
+        const extractAll = this.extractMode === 'all'
+
+        const extractResponse = await axios.post('/api/pdf/extract', {
+          file_id: fileItem.fileId,
+          pages: pages,
+          extract_all: extractAll
+        })
+
+        this.totalProgress = 70
+        const jobId = extractResponse.data.job_id
+        await this.waitForCompletion(jobId)
+        await this.downloadFile(jobId)
+        
+        fileItem.status = 'success'
+        this.totalProgress = 100
+      } catch (error) {
+        fileItem.status = 'error'
+        throw error
+      }
+    },
+    async handlePdfDelete() {
+      const fileItem = this.uploadedFiles[0]
+      fileItem.status = 'processing'
+
+      try {
+        const uploadResponse = await this.uploadFile(fileItem.file)
+        fileItem.fileId = uploadResponse.data.file_id
+        this.totalProgress = 30
+
+        const pages = this.parsePageNumbers(this.deletePageNumbers)
+
+        const deleteResponse = await axios.post('/api/pdf/delete', {
+          file_id: fileItem.fileId,
+          pages: pages
+        })
+
+        this.totalProgress = 70
+        const jobId = deleteResponse.data.job_id
+        await this.waitForCompletion(jobId)
+        await this.downloadFile(jobId)
+        
+        fileItem.status = 'success'
+        this.totalProgress = 100
+      } catch (error) {
+        fileItem.status = 'error'
+        throw error
+      }
+    },
+    async handlePdfEncrypt() {
+      const fileItem = this.uploadedFiles[0]
+      fileItem.status = 'processing'
+
+      try {
+        const uploadResponse = await this.uploadFile(fileItem.file)
+        fileItem.fileId = uploadResponse.data.file_id
+        this.totalProgress = 30
+
+        const encryptResponse = await axios.post('/api/pdf/encrypt', {
+          file_id: fileItem.fileId,
+          password: this.encryptPassword
+        })
+
+        this.totalProgress = 70
+        const jobId = encryptResponse.data.job_id
+        await this.waitForCompletion(jobId)
+        await this.downloadFile(jobId)
+        
+        fileItem.status = 'success'
+        this.totalProgress = 100
+      } catch (error) {
+        fileItem.status = 'error'
+        throw error
+      }
+    },
+    async handlePdfDecrypt() {
+      const fileItem = this.uploadedFiles[0]
+      fileItem.status = 'processing'
+
+      try {
+        const uploadResponse = await this.uploadFile(fileItem.file)
+        fileItem.fileId = uploadResponse.data.file_id
+        this.totalProgress = 30
+
+        const decryptResponse = await axios.post('/api/pdf/decrypt', {
+          file_id: fileItem.fileId,
+          password: this.decryptPassword
+        })
+
+        this.totalProgress = 70
+        const jobId = decryptResponse.data.job_id
+        await this.waitForCompletion(jobId)
+        await this.downloadFile(jobId)
+        
+        fileItem.status = 'success'
+        this.totalProgress = 100
+      } catch (error) {
+        fileItem.status = 'error'
+        throw error
+      }
+    },
+    async handleStandardConversion() {
       for (let i = 0; i < this.uploadedFiles.length; i++) {
         const fileItem = this.uploadedFiles[i]
         if (fileItem.status !== 'pending') continue
@@ -255,7 +711,7 @@ export default {
           const convertResponse = await this.convertFile(fileItem.fileId)
           fileItem.jobId = convertResponse.data.job_id
 
-          await this.waitForCompletion(fileItem.jobId, fileItem)
+          await this.waitForCompletion(fileItem.jobId)
 
           await this.downloadFile(fileItem.jobId)
           fileItem.status = 'success'
@@ -267,8 +723,6 @@ export default {
 
         this.totalProgress = Math.round(((i + 1) / this.uploadedFiles.length) * 100)
       }
-
-      this.isConverting = false
     },
     async uploadFile(file) {
       const formData = new FormData()
@@ -286,7 +740,7 @@ export default {
         conversion_type: this.selectedMode
       })
     },
-    async waitForCompletion(jobId, fileItem) {
+    async waitForCompletion(jobId) {
       return new Promise((resolve, reject) => {
         const checkStatus = async () => {
           try {
@@ -296,7 +750,7 @@ export default {
             if (data.status === 'completed') {
               resolve()
             } else if (data.status === 'failed') {
-              reject(new Error(data.error || 'Conversion failed'))
+              reject(new Error(data.error || '处理失败'))
             } else {
               setTimeout(checkStatus, 500)
             }
@@ -346,6 +800,8 @@ export default {
       this.uploadedFiles = []
       this.totalProgress = 0
       this.isConverting = false
+      this.errorMessage = ''
+      this.successMessage = ''
     }
   }
 }

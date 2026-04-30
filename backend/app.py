@@ -5,7 +5,10 @@ import io
 import uuid
 import json
 import urllib.parse
-from PyPDF2 import PdfReader
+import zipfile
+import requests
+from PyPDF2 import PdfReader, PdfWriter, PdfMerger
+from PyPDF2._encryption import PasswordType
 
 app = Flask(__name__)
 CORS(app)
@@ -91,6 +94,198 @@ def pdf_to_text(file_data):
     for page in pdf_reader.pages:
         text += page.extract_text() + "\n"
     return text.encode('utf-8')
+
+def pdf_merge(file_ids):
+    merger = PdfMerger()
+    for file_id in file_ids:
+        if file_id in file_storage:
+            file_data = file_storage[file_id]['content']
+            merger.append(io.BytesIO(file_data))
+    
+    output = io.BytesIO()
+    merger.write(output)
+    merger.close()
+    output.seek(0)
+    return output.getvalue()
+
+def pdf_extract_pages(file_data, pages, extract_all=False):
+    pdf_reader = PdfReader(io.BytesIO(file_data))
+    total_pages = len(pdf_reader.pages)
+    
+    if extract_all:
+        outputs = []
+        for i in range(total_pages):
+            pdf_writer = PdfWriter()
+            pdf_writer.add_page(pdf_reader.pages[i])
+            output = io.BytesIO()
+            pdf_writer.write(output)
+            output.seek(0)
+            outputs.append({
+                'page_num': i + 1,
+                'content': output.getvalue()
+            })
+        return outputs
+    else:
+        pdf_writer = PdfWriter()
+        for page_num in pages:
+            if 1 <= page_num <= total_pages:
+                pdf_writer.add_page(pdf_reader.pages[page_num - 1])
+        
+        output = io.BytesIO()
+        pdf_writer.write(output)
+        output.seek(0)
+        return output.getvalue()
+
+def pdf_delete_pages(file_data, pages):
+    pdf_reader = PdfReader(io.BytesIO(file_data))
+    total_pages = len(pdf_reader.pages)
+    pdf_writer = PdfWriter()
+    
+    for i in range(total_pages):
+        if (i + 1) not in pages:
+            pdf_writer.add_page(pdf_reader.pages[i])
+    
+    output = io.BytesIO()
+    pdf_writer.write(output)
+    output.seek(0)
+    return output.getvalue()
+
+def pdf_encrypt(file_data, password):
+    pdf_reader = PdfReader(io.BytesIO(file_data))
+    pdf_writer = PdfWriter()
+    
+    for page in pdf_reader.pages:
+        pdf_writer.add_page(page)
+    
+    pdf_writer.encrypt(password)
+    output = io.BytesIO()
+    pdf_writer.write(output)
+    output.seek(0)
+    return output.getvalue()
+
+def pdf_decrypt(file_data, password):
+    pdf_reader = PdfReader(io.BytesIO(file_data))
+    
+    if pdf_reader.is_encrypted:
+        password_type = pdf_reader.decrypt(password)
+        if password_type == PasswordType.NOT_DECRYPTED:
+            raise ValueError("密码错误，无法解密PDF")
+    
+    pdf_writer = PdfWriter()
+    for page in pdf_reader.pages:
+        pdf_writer.add_page(page)
+    
+    output = io.BytesIO()
+    pdf_writer.write(output)
+    output.seek(0)
+    return output.getvalue()
+
+def get_ai_config_value(ai_config, key, default=None):
+    snake_case = key
+    camel_case = ''.join([key.split('_')[0]] + [word.capitalize() for word in key.split('_')[1:]])
+    
+    if snake_case in ai_config:
+        return ai_config[snake_case]
+    if camel_case in ai_config:
+        return ai_config[camel_case]
+    return default
+
+def call_ai_api(provider, api_url, api_key, model, text):
+    headers = {
+        'Content-Type': 'application/json',
+    }
+    
+    summary_prompt = f"请用中文为以下内容生成一个简洁明了的摘要，重点突出主要观点和关键信息：\n\n{text}"
+    
+    if provider == 'openai':
+        headers['Authorization'] = f'Bearer {api_key}'
+        url = api_url if api_url else 'https://api.openai.com/v1/chat/completions'
+        payload = {
+            'model': model if model else 'gpt-3.5-turbo',
+            'messages': [
+                {'role': 'user', 'content': summary_prompt}
+            ],
+            'max_tokens': 1000,
+            'temperature': 0.7
+        }
+    elif provider == 'anthropic':
+        headers['x-api-key'] = api_key
+        headers['anthropic-version'] = '2023-06-01'
+        url = api_url if api_url else 'https://api.anthropic.com/v1/messages'
+        payload = {
+            'model': model if model else 'claude-3-opus-20240229',
+            'max_tokens': 1024,
+            'messages': [
+                {'role': 'user', 'content': summary_prompt}
+            ]
+        }
+    elif provider == 'azure':
+        headers['api-key'] = api_key
+        url = api_url
+        payload = {
+            'messages': [
+                {'role': 'user', 'content': summary_prompt}
+            ],
+            'max_tokens': 1000,
+            'temperature': 0.7
+        }
+    else:
+        headers['Authorization'] = f'Bearer {api_key}'
+        url = api_url
+        payload = {
+            'model': model,
+            'messages': [
+                {'role': 'user', 'content': summary_prompt}
+            ],
+            'max_tokens': 1000,
+            'temperature': 0.7
+        }
+    
+    response = requests.post(url, headers=headers, json=payload, timeout=120)
+    response.raise_for_status()
+    
+    result = response.json()
+    
+    if provider == 'anthropic':
+        return result.get('content', [{}])[0].get('text', '')
+    else:
+        return result.get('choices', [{}])[0].get('message', {}).get('content', '')
+
+def truncate_text_for_context(text, max_tokens=4000):
+    approx_chars_per_token = 1.5
+    max_chars = int(max_tokens * approx_chars_per_token)
+    
+    if len(text) <= max_chars:
+        return text
+    
+    return text[:max_chars] + "\n\n[内容已截断]"
+
+def pdf_ai_summarize(file_data, ai_config):
+    pdf_reader = PdfReader(io.BytesIO(file_data))
+    text = ""
+    for page in pdf_reader.pages:
+        extracted_text = page.extract_text()
+        if extracted_text:
+            text += extracted_text + "\n"
+    
+    if not text.strip():
+        raise ValueError("无法从PDF中提取文字内容")
+    
+    truncated_text = truncate_text_for_context(text)
+    
+    summary = call_ai_api(
+        provider=get_ai_config_value(ai_config, 'provider', 'openai'),
+        api_url=get_ai_config_value(ai_config, 'api_url'),
+        api_key=get_ai_config_value(ai_config, 'api_key'),
+        model=get_ai_config_value(ai_config, 'model'),
+        text=truncated_text
+    )
+    
+    return {
+        'original_text': text,
+        'summary': summary,
+        'page_count': len(pdf_reader.pages)
+    }
 
 @app.route('/api/upload', methods=['POST'])
 def upload_file():
@@ -207,12 +402,17 @@ def get_job_status(job_id):
     if not job:
         return jsonify({'error': 'Job not found'}), 404
     
-    return jsonify({
+    response = {
         'job_id': job_id,
         'status': job['status'],
         'progress': job['progress'],
         'error': job['error']
-    })
+    }
+    
+    if job['status'] == 'completed' and job.get('result'):
+        response['result'] = job['result']
+    
+    return jsonify(response)
 
 @app.route('/api/download/<job_id>', methods=['GET'])
 def download_file(job_id):
@@ -221,29 +421,391 @@ def download_file(job_id):
         return jsonify({'error': 'Result not available'}), 404
     
     result = job['result']
-    file_bytes = io.BytesIO(result['content'])
     
-    conversion_jobs.remove_job(job_id)
-    
-    filename = result['filename']
-    encoded_filename = urllib.parse.quote(filename, safe='')
-    
-    response = make_response(send_file(
-        file_bytes,
-        mimetype=result['mime_type'],
-        as_attachment=True,
-        download_name=filename
-    ))
-    
-    response.headers['Content-Disposition'] = f"attachment; filename*=UTF-8''{encoded_filename}"
-    
-    return response
+    if result.get('multiple', False) and 'files' in result:
+        zip_buffer = io.BytesIO()
+        with zipfile.ZipFile(zip_buffer, 'w', zipfile.ZIP_DEFLATED) as zip_file:
+            for file_item in result['files']:
+                zip_file.writestr(file_item['filename'], file_item['content'])
+        
+        zip_buffer.seek(0)
+        conversion_jobs.remove_job(job_id)
+        
+        zip_filename = 'pdf_pages.zip'
+        encoded_filename = urllib.parse.quote(zip_filename, safe='')
+        
+        response = make_response(send_file(
+            zip_buffer,
+            mimetype='application/zip',
+            as_attachment=True,
+            download_name=zip_filename
+        ))
+        
+        response.headers['Content-Disposition'] = f"attachment; filename*=UTF-8''{encoded_filename}"
+        
+        return response
+    else:
+        file_bytes = io.BytesIO(result['content'])
+        
+        conversion_jobs.remove_job(job_id)
+        
+        filename = result['filename']
+        encoded_filename = urllib.parse.quote(filename, safe='')
+        
+        response = make_response(send_file(
+            file_bytes,
+            mimetype=result['mime_type'],
+            as_attachment=True,
+            download_name=filename
+        ))
+        
+        response.headers['Content-Disposition'] = f"attachment; filename*=UTF-8''{encoded_filename}"
+        
+        return response
 
 @app.route('/api/cleanup/<file_id>', methods=['DELETE'])
 def cleanup_file(file_id):
     if file_id in file_storage:
         del file_storage[file_id]
     return jsonify({'status': 'ok'})
+
+@app.route('/api/pdf/merge', methods=['POST'])
+def pdf_merge_api():
+    data = request.json
+    file_ids = data.get('file_ids', [])
+    
+    if not file_ids or len(file_ids) < 2:
+        return jsonify({'error': '至少需要2个PDF文件进行合并'}), 400
+    
+    for file_id in file_ids:
+        if file_id not in file_storage:
+            return jsonify({'error': f'文件 {file_id} 不存在'}), 404
+    
+    job_id = conversion_jobs.create_job(file_ids[0])
+    conversion_jobs.update_progress(job_id, 10)
+    conversion_jobs.set_status(job_id, 'processing')
+    
+    try:
+        conversion_jobs.update_progress(job_id, 30)
+        
+        result = pdf_merge(file_ids)
+        
+        conversion_jobs.update_progress(job_id, 70)
+        
+        first_filename = file_storage[file_ids[0]]['filename']
+        base_filename = first_filename.rsplit('.', 1)[0] if '.' in first_filename else first_filename
+        output_filename = f"{base_filename}_merged.pdf"
+        
+        conversion_jobs.update_progress(job_id, 90)
+        
+        conversion_jobs.set_status(job_id, 'completed', result={
+            'filename': output_filename,
+            'content': result,
+            'mime_type': 'application/pdf'
+        })
+        
+        conversion_jobs.update_progress(job_id, 100)
+        
+        return jsonify({
+            'job_id': job_id,
+            'status': 'completed'
+        })
+        
+    except Exception as e:
+        conversion_jobs.set_status(job_id, 'failed', error=str(e))
+        return jsonify({
+            'job_id': job_id,
+            'status': 'failed',
+            'error': str(e)
+        }), 500
+
+@app.route('/api/pdf/extract', methods=['POST'])
+def pdf_extract_api():
+    data = request.json
+    file_id = data.get('file_id')
+    pages = data.get('pages', [])
+    extract_all = data.get('extract_all', False)
+    
+    if not file_id:
+        return jsonify({'error': '缺少文件ID'}), 400
+    
+    if file_id not in file_storage:
+        return jsonify({'error': '文件不存在'}), 404
+    
+    job_id = conversion_jobs.create_job(file_id)
+    conversion_jobs.update_progress(job_id, 10)
+    conversion_jobs.set_status(job_id, 'processing')
+    
+    try:
+        file_data = file_storage[file_id]['content']
+        filename = file_storage[file_id]['filename']
+        
+        conversion_jobs.update_progress(job_id, 30)
+        
+        result = pdf_extract_pages(file_data, pages, extract_all)
+        
+        conversion_jobs.update_progress(job_id, 70)
+        
+        base_filename = filename.rsplit('.', 1)[0] if '.' in filename else filename
+        
+        if extract_all and isinstance(result, list):
+            outputs = []
+            for item in result:
+                outputs.append({
+                    'filename': f"{base_filename}_page_{item['page_num']}.pdf",
+                    'content': item['content'],
+                    'mime_type': 'application/pdf'
+                })
+            
+            conversion_jobs.set_status(job_id, 'completed', result={
+                'multiple': True,
+                'files': outputs
+            })
+        else:
+            output_filename = f"{base_filename}_extracted.pdf"
+            
+            conversion_jobs.set_status(job_id, 'completed', result={
+                'filename': output_filename,
+                'content': result,
+                'mime_type': 'application/pdf'
+            })
+        
+        conversion_jobs.update_progress(job_id, 100)
+        
+        return jsonify({
+            'job_id': job_id,
+            'status': 'completed'
+        })
+        
+    except Exception as e:
+        conversion_jobs.set_status(job_id, 'failed', error=str(e))
+        return jsonify({
+            'job_id': job_id,
+            'status': 'failed',
+            'error': str(e)
+        }), 500
+
+@app.route('/api/pdf/delete', methods=['POST'])
+def pdf_delete_api():
+    data = request.json
+    file_id = data.get('file_id')
+    pages = data.get('pages', [])
+    
+    if not file_id or not pages:
+        return jsonify({'error': '缺少必要参数'}), 400
+    
+    if file_id not in file_storage:
+        return jsonify({'error': '文件不存在'}), 404
+    
+    job_id = conversion_jobs.create_job(file_id)
+    conversion_jobs.update_progress(job_id, 10)
+    conversion_jobs.set_status(job_id, 'processing')
+    
+    try:
+        file_data = file_storage[file_id]['content']
+        filename = file_storage[file_id]['filename']
+        
+        conversion_jobs.update_progress(job_id, 30)
+        
+        result = pdf_delete_pages(file_data, pages)
+        
+        conversion_jobs.update_progress(job_id, 70)
+        
+        base_filename = filename.rsplit('.', 1)[0] if '.' in filename else filename
+        output_filename = f"{base_filename}_deleted.pdf"
+        
+        conversion_jobs.update_progress(job_id, 90)
+        
+        conversion_jobs.set_status(job_id, 'completed', result={
+            'filename': output_filename,
+            'content': result,
+            'mime_type': 'application/pdf'
+        })
+        
+        conversion_jobs.update_progress(job_id, 100)
+        
+        return jsonify({
+            'job_id': job_id,
+            'status': 'completed'
+        })
+        
+    except Exception as e:
+        conversion_jobs.set_status(job_id, 'failed', error=str(e))
+        return jsonify({
+            'job_id': job_id,
+            'status': 'failed',
+            'error': str(e)
+        }), 500
+
+@app.route('/api/pdf/encrypt', methods=['POST'])
+def pdf_encrypt_api():
+    data = request.json
+    file_id = data.get('file_id')
+    password = data.get('password')
+    
+    if not file_id or not password:
+        return jsonify({'error': '缺少必要参数'}), 400
+    
+    if file_id not in file_storage:
+        return jsonify({'error': '文件不存在'}), 404
+    
+    job_id = conversion_jobs.create_job(file_id)
+    conversion_jobs.update_progress(job_id, 10)
+    conversion_jobs.set_status(job_id, 'processing')
+    
+    try:
+        file_data = file_storage[file_id]['content']
+        filename = file_storage[file_id]['filename']
+        
+        conversion_jobs.update_progress(job_id, 30)
+        
+        result = pdf_encrypt(file_data, password)
+        
+        conversion_jobs.update_progress(job_id, 70)
+        
+        base_filename = filename.rsplit('.', 1)[0] if '.' in filename else filename
+        output_filename = f"{base_filename}_encrypted.pdf"
+        
+        conversion_jobs.update_progress(job_id, 90)
+        
+        conversion_jobs.set_status(job_id, 'completed', result={
+            'filename': output_filename,
+            'content': result,
+            'mime_type': 'application/pdf'
+        })
+        
+        conversion_jobs.update_progress(job_id, 100)
+        
+        return jsonify({
+            'job_id': job_id,
+            'status': 'completed'
+        })
+        
+    except Exception as e:
+        conversion_jobs.set_status(job_id, 'failed', error=str(e))
+        return jsonify({
+            'job_id': job_id,
+            'status': 'failed',
+            'error': str(e)
+        }), 500
+
+@app.route('/api/pdf/decrypt', methods=['POST'])
+def pdf_decrypt_api():
+    data = request.json
+    file_id = data.get('file_id')
+    password = data.get('password')
+    
+    if not file_id or not password:
+        return jsonify({'error': '缺少必要参数'}), 400
+    
+    if file_id not in file_storage:
+        return jsonify({'error': '文件不存在'}), 404
+    
+    job_id = conversion_jobs.create_job(file_id)
+    conversion_jobs.update_progress(job_id, 10)
+    conversion_jobs.set_status(job_id, 'processing')
+    
+    try:
+        file_data = file_storage[file_id]['content']
+        filename = file_storage[file_id]['filename']
+        
+        conversion_jobs.update_progress(job_id, 30)
+        
+        result = pdf_decrypt(file_data, password)
+        
+        conversion_jobs.update_progress(job_id, 70)
+        
+        base_filename = filename.rsplit('.', 1)[0] if '.' in filename else filename
+        output_filename = f"{base_filename}_decrypted.pdf"
+        
+        conversion_jobs.update_progress(job_id, 90)
+        
+        conversion_jobs.set_status(job_id, 'completed', result={
+            'filename': output_filename,
+            'content': result,
+            'mime_type': 'application/pdf'
+        })
+        
+        conversion_jobs.update_progress(job_id, 100)
+        
+        return jsonify({
+            'job_id': job_id,
+            'status': 'completed'
+        })
+        
+    except Exception as e:
+        conversion_jobs.set_status(job_id, 'failed', error=str(e))
+        return jsonify({
+            'job_id': job_id,
+            'status': 'failed',
+            'error': str(e)
+        }), 500
+
+@app.route('/api/pdf/info/<file_id>', methods=['GET'])
+def pdf_info_api(file_id):
+    if file_id not in file_storage:
+        return jsonify({'error': '文件不存在'}), 404
+    
+    try:
+        file_data = file_storage[file_id]['content']
+        pdf_reader = PdfReader(io.BytesIO(file_data))
+        
+        info = {
+            'page_count': len(pdf_reader.pages),
+            'is_encrypted': pdf_reader.is_encrypted
+        }
+        
+        return jsonify(info)
+    except Exception as e:
+        return jsonify({'error': str(e)}), 500
+
+@app.route('/api/pdf/ai_summarize', methods=['POST'])
+def pdf_ai_summarize_api():
+    data = request.json
+    file_id = data.get('file_id')
+    ai_config = data.get('ai_config', {})
+    
+    if not file_id:
+        return jsonify({'error': '缺少文件ID'}), 400
+    
+    api_key = get_ai_config_value(ai_config, 'api_key')
+    if not api_key:
+        return jsonify({'error': '缺少API密钥'}), 400
+    
+    if file_id not in file_storage:
+        return jsonify({'error': '文件不存在'}), 404
+    
+    job_id = conversion_jobs.create_job(file_id)
+    conversion_jobs.update_progress(job_id, 10)
+    conversion_jobs.set_status(job_id, 'processing')
+    
+    try:
+        file_data = file_storage[file_id]['content']
+        
+        conversion_jobs.update_progress(job_id, 30)
+        
+        result = pdf_ai_summarize(file_data, ai_config)
+        
+        conversion_jobs.update_progress(job_id, 100)
+        
+        conversion_jobs.set_status(job_id, 'completed', result={
+            'summary': result['summary'],
+            'original_text': result['original_text'],
+            'page_count': result['page_count']
+        })
+        
+        return jsonify({
+            'job_id': job_id,
+            'status': 'completed'
+        })
+        
+    except Exception as e:
+        conversion_jobs.set_status(job_id, 'failed', error=str(e))
+        return jsonify({
+            'job_id': job_id,
+            'status': 'failed',
+            'error': str(e)
+        }), 500
 
 if __name__ == '__main__':
     app.run(debug=True, host='0.0.0.0', port=5000)

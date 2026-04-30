@@ -52,6 +52,20 @@
         </div>
 
         <div class="upload-section" v-if="selectedMode">
+          <!-- 错误提示 -->
+          <div class="error-message" v-if="errorMessage">
+            <span class="error-icon">⚠️</span>
+            <span class="error-text">{{ errorMessage }}</span>
+            <button class="error-close" @click="clearError">×</button>
+          </div>
+
+          <!-- 成功提示 -->
+          <div class="success-message" v-if="successMessage">
+            <span class="success-icon">✓</span>
+            <span class="success-text">{{ successMessage }}</span>
+            <button class="success-close" @click="clearSuccess">×</button>
+          </div>
+
           <!-- PDF合并模式 - 支持排序 -->
           <div class="pdf-options" v-if="selectedMode === 'pdf_merge'">
             <div class="option-info">
@@ -79,6 +93,9 @@
                 placeholder="例如：1,3,5-7"
                 class="page-input"
               />
+              <p class="page-hint" v-if="uploadedFiles[0]?.pageInfo">
+                该PDF共 {{ uploadedFiles[0].pageInfo.pageCount }} 页
+              </p>
             </div>
           </div>
 
@@ -92,6 +109,9 @@
                 placeholder="例如：1,3,5-7"
                 class="page-input"
               />
+              <p class="page-hint" v-if="uploadedFiles[0]?.pageInfo">
+                该PDF共 {{ uploadedFiles[0].pageInfo.pageCount }} 页
+              </p>
             </div>
           </div>
 
@@ -112,7 +132,7 @@
                 placeholder="请再次输入密码"
                 class="password-input"
               />
-              <p class="password-hint" v-if="encryptPassword && encryptPassword !== encryptPasswordConfirm">
+              <p class="password-hint error" v-if="encryptPassword && encryptPassword !== encryptPasswordConfirm">
                 两次输入的密码不一致
               </p>
             </div>
@@ -128,6 +148,9 @@
                 placeholder="请输入PDF密码"
                 class="password-input"
               />
+              <p class="page-hint" v-if="uploadedFiles[0]?.pageInfo?.isEncrypted">
+                该PDF已加密
+              </p>
             </div>
           </div>
 
@@ -163,6 +186,10 @@
                   <span class="file-name">{{ file.name }}</span>
                   <span class="file-size">{{ formatFileSize(file.size) }}</span>
                   <span class="file-order" v-if="selectedMode === 'pdf_merge'">第 {{ index + 1 }} 个</span>
+                  <span class="file-page-info" v-if="file.pageInfo">
+                    共 {{ file.pageInfo.pageCount }} 页
+                    <span v-if="file.pageInfo.isEncrypted">（已加密）</span>
+                  </span>
                 </div>
                 <div class="file-status">
                   <span v-if="file.status === 'pending'">等待处理</span>
@@ -230,6 +257,8 @@ export default {
       encryptPassword: '',
       encryptPasswordConfirm: '',
       decryptPassword: '',
+      errorMessage: '',
+      successMessage: '',
       tableModes: [
         { value: 'excel_to_csv', label: 'Excel 转 CSV' },
         { value: 'csv_to_excel', label: 'CSV 转 Excel' },
@@ -349,18 +378,42 @@ export default {
       }
       this.dragIndex = null
     },
-    addFiles(files) {
+    async addFiles(files) {
       for (let file of files) {
         if (this.validateFile(file)) {
-          this.uploadedFiles.push({
+          const fileItem = {
             file: file,
             name: file.name,
             size: file.size,
             status: 'pending',
             fileId: null,
-            jobId: null
-          })
+            jobId: null,
+            pageInfo: null
+          }
+          this.uploadedFiles.push(fileItem)
+          
+          if (this.selectedMode?.startsWith('pdf_')) {
+            await this.loadPdfInfo(fileItem)
+          }
         }
+      }
+    },
+    async loadPdfInfo(fileItem) {
+      try {
+        const uploadResponse = await this.uploadFile(fileItem.file)
+        const tempFileId = uploadResponse.data.file_id
+        
+        const infoResponse = await axios.get(`/api/pdf/info/${tempFileId}`)
+        
+        fileItem.pageInfo = {
+          pageCount: infoResponse.data.page_count,
+          isEncrypted: infoResponse.data.is_encrypted
+        }
+        
+        await axios.delete(`/api/cleanup/${tempFileId}`)
+        
+      } catch (error) {
+        console.error('获取PDF信息失败:', error)
       }
     },
     validateFile(file) {
@@ -401,8 +454,56 @@ export default {
       
       return Array.from(pages).sort((a, b) => a - b)
     },
+    validatePageNumbers(pages, maxPage) {
+      const invalidPages = pages.filter(p => p < 1 || p > maxPage)
+      return {
+        valid: invalidPages.length === 0,
+        invalidPages: invalidPages
+      }
+    },
+    showError(message) {
+      this.errorMessage = message
+      this.successMessage = ''
+    },
+    showSuccess(message) {
+      this.successMessage = message
+      this.errorMessage = ''
+    },
+    clearError() {
+      this.errorMessage = ''
+    },
+    clearSuccess() {
+      this.successMessage = ''
+    },
     async startConversion() {
       if (this.uploadedFiles.length === 0 || this.isConverting) return
+      
+      this.clearError()
+      this.clearSuccess()
+
+      if (this.selectedMode === 'pdf_extract' && this.extractMode === 'range') {
+        const fileItem = this.uploadedFiles[0]
+        if (fileItem.pageInfo) {
+          const pages = this.parsePageNumbers(this.pageNumbers)
+          const validation = this.validatePageNumbers(pages, fileItem.pageInfo.pageCount)
+          if (!validation.valid) {
+            this.showError(`页码 ${validation.invalidPages.join(', ')} 超出范围，该PDF共 ${fileItem.pageInfo.pageCount} 页`)
+            return
+          }
+        }
+      }
+
+      if (this.selectedMode === 'pdf_delete') {
+        const fileItem = this.uploadedFiles[0]
+        if (fileItem.pageInfo) {
+          const pages = this.parsePageNumbers(this.deletePageNumbers)
+          const validation = this.validatePageNumbers(pages, fileItem.pageInfo.pageCount)
+          if (!validation.valid) {
+            this.showError(`页码 ${validation.invalidPages.join(', ')} 超出范围，该PDF共 ${fileItem.pageInfo.pageCount} 页`)
+            return
+          }
+        }
+      }
 
       this.isConverting = true
       this.totalProgress = 0
@@ -421,8 +522,21 @@ export default {
         } else {
           await this.handleStandardConversion()
         }
+        
+        this.showSuccess('处理完成，文件已自动下载')
       } catch (error) {
         console.error('Conversion error:', error)
+        let errorMsg = '处理失败'
+        if (error.message) {
+          if (error.message.includes('密码错误') || error.message.includes('password')) {
+            errorMsg = '密码错误，请检查密码是否正确'
+          } else if (error.message.includes('范围') || error.message.includes('page')) {
+            errorMsg = error.message
+          } else {
+            errorMsg = `处理失败: ${error.message}`
+          }
+        }
+        this.showError(errorMsg)
       }
 
       this.isConverting = false
@@ -636,7 +750,7 @@ export default {
             if (data.status === 'completed') {
               resolve()
             } else if (data.status === 'failed') {
-              reject(new Error(data.error || 'Conversion failed'))
+              reject(new Error(data.error || '处理失败'))
             } else {
               setTimeout(checkStatus, 500)
             }
@@ -686,6 +800,8 @@ export default {
       this.uploadedFiles = []
       this.totalProgress = 0
       this.isConverting = false
+      this.errorMessage = ''
+      this.successMessage = ''
     }
   }
 }

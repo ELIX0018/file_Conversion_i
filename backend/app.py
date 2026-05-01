@@ -7,8 +7,10 @@ import json
 import urllib.parse
 import zipfile
 import requests
+import math
 from PyPDF2 import PdfReader, PdfWriter, PdfMerger
 from PyPDF2._encryption import PasswordType
+from PIL import Image, ImageDraw, ImageFont
 
 app = Flask(__name__)
 CORS(app)
@@ -793,6 +795,432 @@ def pdf_ai_summarize_api():
             'original_text': result['original_text'],
             'page_count': result['page_count']
         })
+        
+        return jsonify({
+            'job_id': job_id,
+            'status': 'completed'
+        })
+        
+    except Exception as e:
+        conversion_jobs.set_status(job_id, 'failed', error=str(e))
+        return jsonify({
+            'job_id': job_id,
+            'status': 'failed',
+            'error': str(e)
+        }), 500
+
+def image_compress(file_data, quality, original_filename):
+    img = Image.open(io.BytesIO(file_data))
+    img = img.convert('RGB') if img.mode == 'RGBA' else img
+    
+    output = io.BytesIO()
+    img.save(output, format='JPEG', quality=quality, optimize=True)
+    output.seek(0)
+    
+    base_filename = original_filename.rsplit('.', 1)[0] if '.' in original_filename else original_filename
+    output_filename = f"{base_filename}_compressed.jpg"
+    
+    return {
+        'filename': output_filename,
+        'content': output.getvalue(),
+        'mime_type': 'image/jpeg'
+    }
+
+def image_stitch(file_ids, stitch_mode, target_width, target_height):
+    images = []
+    filenames = []
+    
+    for file_id in file_ids:
+        if file_id in file_storage:
+            file_data = file_storage[file_id]['content']
+            filename = file_storage[file_id]['filename']
+            img = Image.open(io.BytesIO(file_data))
+            img_resized = img.resize((target_width, target_height), Image.LANCZOS)
+            images.append(img_resized)
+            filenames.append(filename)
+    
+    if not images:
+        raise ValueError("没有有效的图片文件")
+    
+    if stitch_mode == 'horizontal':
+        total_width = target_width * len(images)
+        total_height = target_height
+        result = Image.new('RGB', (total_width, total_height), (255, 255, 255))
+        
+        for i, img in enumerate(images):
+            result.paste(img, (i * target_width, 0))
+        
+        suffix = 'horizontal'
+    elif stitch_mode == 'vertical':
+        total_width = target_width
+        total_height = target_height * len(images)
+        result = Image.new('RGB', (total_width, total_height), (255, 255, 255))
+        
+        for i, img in enumerate(images):
+            result.paste(img, (0, i * target_height))
+        
+        suffix = 'vertical'
+    elif stitch_mode == 'grid':
+        grid_size = 3
+        while grid_size * grid_size < len(images):
+            grid_size += 1
+        
+        total_width = target_width * grid_size
+        total_height = target_height * grid_size
+        result = Image.new('RGB', (total_width, total_height), (255, 255, 255))
+        
+        for i, img in enumerate(images):
+            row = i // grid_size
+            col = i % grid_size
+            result.paste(img, (col * target_width, row * target_height))
+        
+        suffix = 'grid'
+    else:
+        raise ValueError(f"不支持的拼接模式: {stitch_mode}")
+    
+    output = io.BytesIO()
+    result.save(output, format='PNG')
+    output.seek(0)
+    
+    base_filename = filenames[0].rsplit('.', 1)[0] if '.' in filenames[0] else filenames[0]
+    output_filename = f"{base_filename}_stitched_{suffix}.png"
+    
+    return {
+        'filename': output_filename,
+        'content': output.getvalue(),
+        'mime_type': 'image/png'
+    }
+
+def image_convert_format(file_data, output_format, original_filename):
+    img = Image.open(io.BytesIO(file_data))
+    
+    if output_format == 'jpg' and img.mode == 'RGBA':
+        background = Image.new('RGB', img.size, (255, 255, 255))
+        background.paste(img, mask=img.split()[3])
+        img = background
+    elif output_format == 'jpg' and img.mode != 'RGB':
+        img = img.convert('RGB')
+    
+    output = io.BytesIO()
+    
+    if output_format == 'png':
+        img.save(output, format='PNG')
+        mime_type = 'image/png'
+        extension = 'png'
+    elif output_format == 'jpg':
+        img.save(output, format='JPEG', quality=95)
+        mime_type = 'image/jpeg'
+        extension = 'jpg'
+    elif output_format == 'webp':
+        img.save(output, format='WebP', quality=95)
+        mime_type = 'image/webp'
+        extension = 'webp'
+    else:
+        raise ValueError(f"不支持的输出格式: {output_format}")
+    
+    output.seek(0)
+    
+    base_filename = original_filename.rsplit('.', 1)[0] if '.' in original_filename else original_filename
+    output_filename = f"{base_filename}.{extension}"
+    
+    return {
+        'filename': output_filename,
+        'content': output.getvalue(),
+        'mime_type': mime_type
+    }
+
+def image_to_ascii(file_data, output_width, original_filename):
+    ASCII_CHARS = ['@', '#', 'S', '%', '?', '*', '+', ';', ':', ',', '.']
+    
+    img = Image.open(io.BytesIO(file_data))
+    
+    original_width, original_height = img.size
+    aspect_ratio = original_height / original_width
+    output_height = int(output_width * aspect_ratio * 0.55)
+    
+    img = img.resize((output_width, output_height))
+    img = img.convert('L')
+    
+    pixels = img.getdata()
+    ascii_str = ''
+    
+    for pixel_value in pixels:
+        char_index = int(pixel_value / 255 * (len(ASCII_CHARS) - 1))
+        ascii_str += ASCII_CHARS[char_index]
+    
+    ascii_lines = [ascii_str[i:i+output_width] for i in range(0, len(ascii_str), output_width)]
+    ascii_art = '\n'.join(ascii_lines)
+    
+    base_filename = original_filename.rsplit('.', 1)[0] if '.' in original_filename else original_filename
+    output_filename = f"{base_filename}_ascii.txt"
+    
+    return {
+        'filename': output_filename,
+        'content': ascii_art.encode('utf-8'),
+        'mime_type': 'text/plain'
+    }
+
+def ascii_to_image(ascii_text, bg_color, text_color, font_size):
+    if not ascii_text or ascii_text.strip() == '':
+        raise ValueError("ASCII 文本不能为空")
+    
+    lines = ascii_text.split('\n')
+    max_line_length = max(len(line) for line in lines) if lines else 0
+    
+    if max_line_length == 0:
+        raise ValueError("ASCII 文本为空或无效")
+    
+    try:
+        font = ImageFont.truetype("cour.ttf", font_size)
+    except:
+        try:
+            font = ImageFont.truetype("Courier New.ttf", font_size)
+        except:
+            font = ImageFont.load_default()
+    
+    char_width = font.getbbox('X')[2] - font.getbbox('X')[0] if font.getbbox('X') else font_size * 0.6
+    char_height = font.getbbox('X')[3] - font.getbbox('X')[1] if font.getbbox('X') else font_size * 1.2
+    
+    line_height = char_height * 1.2
+    
+    img_width = int(max_line_length * char_width) + 40
+    img_height = int(len(lines) * line_height) + 40
+    
+    img = Image.new('RGB', (img_width, img_height), bg_color)
+    draw = ImageDraw.Draw(img)
+    
+    y = 20
+    for line in lines:
+        draw.text((20, y), line, fill=text_color, font=font)
+        y += line_height
+    
+    output = io.BytesIO()
+    img.save(output, format='PNG')
+    output.seek(0)
+    
+    return {
+        'filename': 'ascii_art.png',
+        'content': output.getvalue(),
+        'mime_type': 'image/png'
+    }
+
+@app.route('/api/image/compress', methods=['POST'])
+def image_compress_api():
+    data = request.json
+    file_id = data.get('file_id')
+    quality = data.get('quality', 80)
+    
+    if not file_id:
+        return jsonify({'error': '缺少文件ID'}), 400
+    
+    if file_id not in file_storage:
+        return jsonify({'error': '文件不存在'}), 404
+    
+    job_id = conversion_jobs.create_job(file_id)
+    conversion_jobs.update_progress(job_id, 10)
+    conversion_jobs.set_status(job_id, 'processing')
+    
+    try:
+        file_data = file_storage[file_id]['content']
+        filename = file_storage[file_id]['filename']
+        
+        conversion_jobs.update_progress(job_id, 30)
+        
+        result = image_compress(file_data, quality, filename)
+        
+        conversion_jobs.update_progress(job_id, 70)
+        
+        conversion_jobs.set_status(job_id, 'completed', result={
+            'filename': result['filename'],
+            'content': result['content'],
+            'mime_type': result['mime_type']
+        })
+        
+        conversion_jobs.update_progress(job_id, 100)
+        
+        return jsonify({
+            'job_id': job_id,
+            'status': 'completed'
+        })
+        
+    except Exception as e:
+        conversion_jobs.set_status(job_id, 'failed', error=str(e))
+        return jsonify({
+            'job_id': job_id,
+            'status': 'failed',
+            'error': str(e)
+        }), 500
+
+@app.route('/api/image/stitch', methods=['POST'])
+def image_stitch_api():
+    data = request.json
+    file_ids = data.get('file_ids', [])
+    stitch_mode = data.get('stitch_mode', 'horizontal')
+    target_width = data.get('target_width', 800)
+    target_height = data.get('target_height', 600)
+    
+    if not file_ids or len(file_ids) < 2:
+        return jsonify({'error': '至少需要2个图片文件进行拼接'}), 400
+    
+    for file_id in file_ids:
+        if file_id not in file_storage:
+            return jsonify({'error': f'文件 {file_id} 不存在'}), 404
+    
+    job_id = conversion_jobs.create_job(file_ids[0])
+    conversion_jobs.update_progress(job_id, 10)
+    conversion_jobs.set_status(job_id, 'processing')
+    
+    try:
+        conversion_jobs.update_progress(job_id, 30)
+        
+        result = image_stitch(file_ids, stitch_mode, target_width, target_height)
+        
+        conversion_jobs.update_progress(job_id, 70)
+        
+        conversion_jobs.set_status(job_id, 'completed', result={
+            'filename': result['filename'],
+            'content': result['content'],
+            'mime_type': result['mime_type']
+        })
+        
+        conversion_jobs.update_progress(job_id, 100)
+        
+        return jsonify({
+            'job_id': job_id,
+            'status': 'completed'
+        })
+        
+    except Exception as e:
+        conversion_jobs.set_status(job_id, 'failed', error=str(e))
+        return jsonify({
+            'job_id': job_id,
+            'status': 'failed',
+            'error': str(e)
+        }), 500
+
+@app.route('/api/image/convert', methods=['POST'])
+def image_convert_api():
+    data = request.json
+    file_id = data.get('file_id')
+    output_format = data.get('output_format', 'png')
+    
+    if not file_id:
+        return jsonify({'error': '缺少文件ID'}), 400
+    
+    if file_id not in file_storage:
+        return jsonify({'error': '文件不存在'}), 404
+    
+    job_id = conversion_jobs.create_job(file_id)
+    conversion_jobs.update_progress(job_id, 10)
+    conversion_jobs.set_status(job_id, 'processing')
+    
+    try:
+        file_data = file_storage[file_id]['content']
+        filename = file_storage[file_id]['filename']
+        
+        conversion_jobs.update_progress(job_id, 30)
+        
+        result = image_convert_format(file_data, output_format, filename)
+        
+        conversion_jobs.update_progress(job_id, 70)
+        
+        conversion_jobs.set_status(job_id, 'completed', result={
+            'filename': result['filename'],
+            'content': result['content'],
+            'mime_type': result['mime_type']
+        })
+        
+        conversion_jobs.update_progress(job_id, 100)
+        
+        return jsonify({
+            'job_id': job_id,
+            'status': 'completed'
+        })
+        
+    except Exception as e:
+        conversion_jobs.set_status(job_id, 'failed', error=str(e))
+        return jsonify({
+            'job_id': job_id,
+            'status': 'failed',
+            'error': str(e)
+        }), 500
+
+@app.route('/api/image/to_ascii', methods=['POST'])
+def image_to_ascii_api():
+    data = request.json
+    file_id = data.get('file_id')
+    output_width = data.get('output_width', 80)
+    
+    if not file_id:
+        return jsonify({'error': '缺少文件ID'}), 400
+    
+    if file_id not in file_storage:
+        return jsonify({'error': '文件不存在'}), 404
+    
+    job_id = conversion_jobs.create_job(file_id)
+    conversion_jobs.update_progress(job_id, 10)
+    conversion_jobs.set_status(job_id, 'processing')
+    
+    try:
+        file_data = file_storage[file_id]['content']
+        filename = file_storage[file_id]['filename']
+        
+        conversion_jobs.update_progress(job_id, 30)
+        
+        result = image_to_ascii(file_data, output_width, filename)
+        
+        conversion_jobs.update_progress(job_id, 70)
+        
+        conversion_jobs.set_status(job_id, 'completed', result={
+            'filename': result['filename'],
+            'content': result['content'],
+            'mime_type': result['mime_type']
+        })
+        
+        conversion_jobs.update_progress(job_id, 100)
+        
+        return jsonify({
+            'job_id': job_id,
+            'status': 'completed'
+        })
+        
+    except Exception as e:
+        conversion_jobs.set_status(job_id, 'failed', error=str(e))
+        return jsonify({
+            'job_id': job_id,
+            'status': 'failed',
+            'error': str(e)
+        }), 500
+
+@app.route('/api/image/ascii_to_image', methods=['POST'])
+def ascii_to_image_api():
+    data = request.json
+    ascii_text = data.get('ascii_text', '')
+    bg_color = data.get('bg_color', '#ffffff')
+    text_color = data.get('text_color', '#000000')
+    font_size = data.get('font_size', 12)
+    
+    if not ascii_text or ascii_text.strip() == '':
+        return jsonify({'error': 'ASCII 文本不能为空'}), 400
+    
+    job_id = conversion_jobs.create_job('ascii_input')
+    conversion_jobs.update_progress(job_id, 10)
+    conversion_jobs.set_status(job_id, 'processing')
+    
+    try:
+        conversion_jobs.update_progress(job_id, 30)
+        
+        result = ascii_to_image(ascii_text, bg_color, text_color, font_size)
+        
+        conversion_jobs.update_progress(job_id, 70)
+        
+        conversion_jobs.set_status(job_id, 'completed', result={
+            'filename': result['filename'],
+            'content': result['content'],
+            'mime_type': result['mime_type']
+        })
+        
+        conversion_jobs.update_progress(job_id, 100)
         
         return jsonify({
             'job_id': job_id,

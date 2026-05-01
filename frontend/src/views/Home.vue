@@ -30,6 +30,18 @@
             <span class="mode-label">{{ mode.label }}</span>
           </div>
         </div>
+        <div class="conversion-group">
+          <h4>图片处理</h4>
+          <div 
+            v-for="mode in imageModes" 
+            :key="mode.value"
+            class="mode-item"
+            :class="{ 'active': selectedMode === mode.value }"
+            @click="selectMode(mode.value)"
+          >
+            <span class="mode-label">{{ mode.label }}</span>
+          </div>
+        </div>
       </div>
     </div>
 
@@ -202,7 +214,169 @@
             </div>
           </div>
 
-          <div class="upload-zone" @click="triggerUpload" @dragover.prevent @drop.prevent="handleDrop">
+          <!-- 图片压缩模式 -->
+          <div class="pdf-options image-config-section" v-if="selectedMode === 'image_compress'">
+            <div class="option-info">
+              <p>上传图片文件，设置压缩质量后进行压缩。支持批量处理。</p>
+            </div>
+            <div class="image-config-form">
+              <div class="form-group">
+                <label>压缩质量：</label>
+                <div class="quality-slider-group">
+                  <input 
+                    type="range" 
+                    v-model.number="imageCompressQuality" 
+                    min="10" 
+                    max="100" 
+                    step="5"
+                    class="quality-slider"
+                  />
+                  <span class="quality-value">{{ imageCompressQuality }}%</span>
+                </div>
+                <p class="form-hint">质量越低，压缩率越高，图片体积越小</p>
+              </div>
+            </div>
+          </div>
+
+          <!-- 图片拼接模式 -->
+          <div class="pdf-options image-config-section" v-if="selectedMode === 'image_stitch'">
+            <div class="option-info">
+              <p>上传多张图片，选择拼接模式后进行拼接。拼接前会先缩放到统一尺寸。</p>
+            </div>
+            <div class="image-config-form">
+              <div class="form-group">
+                <label>拼接模式：</label>
+                <div class="stitch-mode-group">
+                  <label class="stitch-mode-option">
+                    <input type="radio" v-model="imageStitchMode" value="horizontal" />
+                    <span>横向拼接</span>
+                  </label>
+                  <label class="stitch-mode-option">
+                    <input type="radio" v-model="imageStitchMode" value="vertical" />
+                    <span>纵向拼接</span>
+                  </label>
+                  <label class="stitch-mode-option">
+                    <input type="radio" v-model="imageStitchMode" value="grid" />
+                    <span>九宫格</span>
+                  </label>
+                </div>
+              </div>
+              <div class="form-group">
+                <label>目标尺寸：</label>
+                <div class="size-input-group">
+                  <div class="size-input-item">
+                    <label>宽度：</label>
+                    <input 
+                      type="number" 
+                      v-model.number="imageStitchTargetWidth" 
+                      min="100" 
+                      max="4000"
+                      class="size-input"
+                    />
+                    <span class="size-unit">px</span>
+                  </div>
+                  <div class="size-input-item">
+                    <label>高度：</label>
+                    <input 
+                      type="number" 
+                      v-model.number="imageStitchTargetHeight" 
+                      min="100" 
+                      max="4000"
+                      class="size-input"
+                    />
+                    <span class="size-unit">px</span>
+                  </div>
+                </div>
+                <p class="form-hint">所有图片将先缩放到此尺寸后再拼接</p>
+              </div>
+            </div>
+          </div>
+
+          <!-- 图片格式转换模式 -->
+          <div class="pdf-options image-config-section" v-if="selectedMode === 'image_convert'">
+            <div class="option-info">
+              <p>上传图片文件，选择目标格式后进行转换。支持图片转ASCII和ASCII转图片。</p>
+            </div>
+            <div class="image-config-form">
+              <div class="form-group">
+                <label>目标格式：</label>
+                <select v-model="imageConvertFormat" class="form-select">
+                  <option value="png">PNG</option>
+                  <option value="jpg">JPG</option>
+                  <option value="webp">WebP</option>
+                  <option value="ascii">ASCII 艺术（图片转ASCII）</option>
+                  <option value="ascii_to_image">ASCII 转图片</option>
+                </select>
+              </div>
+              
+              <!-- ASCII 艺术选项 -->
+              <div class="form-group" v-if="imageConvertFormat === 'ascii'">
+                <label>ASCII 字符宽度：</label>
+                <div class="ascii-size-group">
+                  <input 
+                    type="range" 
+                    v-model.number="imageConvertAsciiSize" 
+                    min="40" 
+                    max="200" 
+                    step="10"
+                    class="ascii-slider"
+                  />
+                  <span class="ascii-value">{{ imageConvertAsciiSize }} 字符</span>
+                </div>
+                <p class="form-hint">字符宽度越大，细节越丰富，但文件也越大</p>
+              </div>
+              
+              <!-- ASCII 转图片选项 -->
+              <div class="form-group" v-if="imageConvertFormat === 'ascii_to_image'">
+                <label>ASCII 文本：</label>
+                <textarea 
+                  v-model="asciiToImageText" 
+                  placeholder="在此输入ASCII艺术文本..."
+                  class="ascii-textarea"
+                  rows="10"
+                ></textarea>
+                <p class="form-hint">输入ASCII艺术文本，将转换为图片</p>
+              </div>
+              
+              <!-- ASCII 转图片样式选项 -->
+              <div class="form-group" v-if="imageConvertFormat === 'ascii_to_image'">
+                <label>样式设置：</label>
+                <div class="style-input-group">
+                  <div class="color-input-item">
+                    <label>背景色：</label>
+                    <input 
+                      type="color" 
+                      v-model="asciiToImageBgColor"
+                      class="color-input"
+                    />
+                    <span class="color-value">{{ asciiToImageBgColor }}</span>
+                  </div>
+                  <div class="color-input-item">
+                    <label>文字色：</label>
+                    <input 
+                      type="color" 
+                      v-model="asciiToImageTextColor"
+                      class="color-input"
+                    />
+                    <span class="color-value">{{ asciiToImageTextColor }}</span>
+                  </div>
+                  <div class="font-size-item">
+                    <label>字体大小：</label>
+                    <input 
+                      type="number" 
+                      v-model.number="asciiToImageFontSize" 
+                      min="8" 
+                      max="24"
+                      class="font-size-input"
+                    />
+                    <span class="size-unit">px</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="upload-zone" v-if="imageConvertFormat !== 'ascii_to_image'" @click="triggerUpload" @dragover.prevent @drop.prevent="handleDrop">
             <input 
               type="file" 
               ref="fileInput"
@@ -365,12 +539,27 @@ export default {
         { value: 'pdf_encrypt', label: 'PDF 加密' },
         { value: 'pdf_decrypt', label: 'PDF 解密' },
         { value: 'pdf_ai_summarize', label: 'PDF AI总结' }
-      ]
+      ],
+      imageModes: [
+        { value: 'image_compress', label: '图片压缩' },
+        { value: 'image_stitch', label: '图片拼接' },
+        { value: 'image_convert', label: '图片格式转换' }
+      ],
+      imageCompressQuality: 80,
+      imageStitchMode: 'horizontal',
+      imageStitchTargetWidth: 800,
+      imageStitchTargetHeight: 600,
+      imageConvertFormat: 'png',
+      imageConvertAsciiSize: 80,
+      asciiToImageText: '',
+      asciiToImageBgColor: '#ffffff',
+      asciiToImageTextColor: '#000000',
+      asciiToImageFontSize: 12
     }
   },
   computed: {
     currentModeLabel() {
-      const allModes = [...this.tableModes, ...this.pdfModes]
+      const allModes = [...this.tableModes, ...this.pdfModes, ...this.imageModes]
       const mode = allModes.find(m => m.value === this.selectedMode)
       return mode ? mode.label : ''
     },
@@ -389,7 +578,10 @@ export default {
         'pdf_delete': '.pdf',
         'pdf_encrypt': '.pdf',
         'pdf_decrypt': '.pdf',
-        'pdf_ai_summarize': '.pdf'
+        'pdf_ai_summarize': '.pdf',
+        'image_compress': '.jpg,.jpeg,.png,.gif,.bmp,.webp',
+        'image_stitch': '.jpg,.jpeg,.png,.gif,.bmp,.webp',
+        'image_convert': '.jpg,.jpeg,.png,.gif,.bmp,.webp,.txt'
       }
       return typeMap[this.selectedMode] || ''
     },
@@ -408,7 +600,10 @@ export default {
         'pdf_delete': 'PDF (.pdf)',
         'pdf_encrypt': 'PDF (.pdf)',
         'pdf_decrypt': 'PDF (.pdf)',
-        'pdf_ai_summarize': 'PDF (.pdf)'
+        'pdf_ai_summarize': 'PDF (.pdf)',
+        'image_compress': '图片 (.jpg, .jpeg, .png, .gif, .bmp, .webp)',
+        'image_stitch': '图片 (.jpg, .jpeg, .png, .gif, .bmp, .webp)',
+        'image_convert': '图片/文本 (.jpg, .jpeg, .png, .gif, .bmp, .webp, .txt)'
       }
       return typeMap[this.selectedMode] || ''
     },
@@ -434,6 +629,15 @@ export default {
       if (this.selectedMode === 'pdf_ai_summarize') {
         return this.aiConfig.apiKey.trim() !== ''
       }
+      if (this.selectedMode === 'image_stitch') {
+        return this.uploadedFiles.length >= 2
+      }
+      if (this.selectedMode === 'image_convert') {
+        if (this.imageConvertFormat === 'ascii_to_image') {
+          return this.asciiToImageText.trim() !== ''
+        }
+        return true
+      }
       return true
     }
   },
@@ -453,6 +657,16 @@ export default {
       this.decryptPassword = ''
       this.summaryResult = null
       this.showOriginalText = false
+      this.imageCompressQuality = 80
+      this.imageStitchMode = 'horizontal'
+      this.imageStitchTargetWidth = 800
+      this.imageStitchTargetHeight = 600
+      this.imageConvertFormat = 'png'
+      this.imageConvertAsciiSize = 80
+      this.asciiToImageText = ''
+      this.asciiToImageBgColor = '#ffffff'
+      this.asciiToImageTextColor = '#000000'
+      this.asciiToImageFontSize = 12
     },
     triggerUpload() {
       this.$refs.fileInput.click()
@@ -625,6 +839,15 @@ export default {
         } else if (this.selectedMode === 'pdf_ai_summarize') {
           await this.handlePdfAiSummarize()
           this.showSuccess('AI总结完成')
+        } else if (this.selectedMode === 'image_compress') {
+          await this.handleImageCompress()
+          this.showSuccess('处理完成，文件已自动下载')
+        } else if (this.selectedMode === 'image_stitch') {
+          await this.handleImageStitch()
+          this.showSuccess('处理完成，文件已自动下载')
+        } else if (this.selectedMode === 'image_convert') {
+          await this.handleImageConvert()
+          this.showSuccess('处理完成，文件已自动下载')
         } else {
           await this.handleStandardConversion()
           this.showSuccess('处理完成，文件已自动下载')
@@ -839,6 +1062,149 @@ export default {
       } catch (error) {
         fileItem.status = 'error'
         throw error
+      }
+    },
+    async handleImageCompress() {
+      for (let i = 0; i < this.uploadedFiles.length; i++) {
+        const fileItem = this.uploadedFiles[i]
+        if (fileItem.status !== 'pending') continue
+
+        try {
+          fileItem.status = 'processing'
+          
+          const uploadResponse = await this.uploadFile(fileItem.file)
+          fileItem.fileId = uploadResponse.data.file_id
+
+          this.totalProgress = Math.round(((i + 0.5) / this.uploadedFiles.length) * 100)
+
+          const compressResponse = await axios.post('/api/image/compress', {
+            file_id: fileItem.fileId,
+            quality: this.imageCompressQuality
+          })
+          fileItem.jobId = compressResponse.data.job_id
+
+          await this.waitForCompletion(fileItem.jobId)
+
+          await this.downloadFile(fileItem.jobId)
+          fileItem.status = 'success'
+
+        } catch (error) {
+          fileItem.status = 'error'
+          console.error('Image compression error:', error)
+          throw error
+        }
+
+        this.totalProgress = Math.round(((i + 1) / this.uploadedFiles.length) * 100)
+      }
+    },
+    async handleImageStitch() {
+      const fileIds = []
+      
+      for (let i = 0; i < this.uploadedFiles.length; i++) {
+        const fileItem = this.uploadedFiles[i]
+        fileItem.status = 'processing'
+        
+        try {
+          const uploadResponse = await this.uploadFile(fileItem.file)
+          fileItem.fileId = uploadResponse.data.file_id
+          fileIds.push(fileItem.fileId)
+          
+          this.totalProgress = Math.round(((i + 1) / (this.uploadedFiles.length + 1)) * 100)
+        } catch (error) {
+          fileItem.status = 'error'
+          throw error
+        }
+      }
+
+      this.totalProgress = 80
+
+      try {
+        const stitchResponse = await axios.post('/api/image/stitch', {
+          file_ids: fileIds,
+          stitch_mode: this.imageStitchMode,
+          target_width: this.imageStitchTargetWidth,
+          target_height: this.imageStitchTargetHeight
+        })
+        
+        const jobId = stitchResponse.data.job_id
+        await this.waitForCompletion(jobId)
+        await this.downloadFile(jobId)
+        
+        for (let fileItem of this.uploadedFiles) {
+          fileItem.status = 'success'
+        }
+        
+        this.totalProgress = 100
+      } catch (error) {
+        for (let fileItem of this.uploadedFiles) {
+          if (fileItem.status === 'processing') {
+            fileItem.status = 'error'
+          }
+        }
+        throw error
+      }
+    },
+    async handleImageConvert() {
+      if (this.imageConvertFormat === 'ascii_to_image') {
+        try {
+          this.totalProgress = 30
+          
+          const convertResponse = await axios.post('/api/image/ascii_to_image', {
+            ascii_text: this.asciiToImageText,
+            bg_color: this.asciiToImageBgColor,
+            text_color: this.asciiToImageTextColor,
+            font_size: this.asciiToImageFontSize
+          })
+          
+          this.totalProgress = 70
+          const jobId = convertResponse.data.job_id
+          await this.waitForCompletion(jobId)
+          await this.downloadFile(jobId)
+          
+          this.totalProgress = 100
+        } catch (error) {
+          throw error
+        }
+      } else {
+        for (let i = 0; i < this.uploadedFiles.length; i++) {
+          const fileItem = this.uploadedFiles[i]
+          if (fileItem.status !== 'pending') continue
+
+          try {
+            fileItem.status = 'processing'
+            
+            const uploadResponse = await this.uploadFile(fileItem.file)
+            fileItem.fileId = uploadResponse.data.file_id
+
+            this.totalProgress = Math.round(((i + 0.5) / this.uploadedFiles.length) * 100)
+
+            let convertResponse
+            if (this.imageConvertFormat === 'ascii') {
+              convertResponse = await axios.post('/api/image/to_ascii', {
+                file_id: fileItem.fileId,
+                output_width: this.imageConvertAsciiSize
+              })
+            } else {
+              convertResponse = await axios.post('/api/image/convert', {
+                file_id: fileItem.fileId,
+                output_format: this.imageConvertFormat
+              })
+            }
+            fileItem.jobId = convertResponse.data.job_id
+
+            await this.waitForCompletion(fileItem.jobId)
+
+            await this.downloadFile(fileItem.jobId)
+            fileItem.status = 'success'
+
+          } catch (error) {
+            fileItem.status = 'error'
+            console.error('Image conversion error:', error)
+            throw error
+          }
+
+          this.totalProgress = Math.round(((i + 1) / this.uploadedFiles.length) * 100)
+        }
       }
     },
     async waitForCompletionWithResult(jobId) {

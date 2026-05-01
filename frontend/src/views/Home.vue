@@ -565,6 +565,15 @@ export default {
     },
     acceptedFileTypes() {
       if (!this.selectedMode) return ''
+      
+      if (this.selectedMode === 'image_convert') {
+        if (this.imageConvertFormat === 'ascii_to_image') {
+          return ''
+        } else {
+          return '.jpg,.jpeg,.png,.gif,.bmp,.webp'
+        }
+      }
+      
       const typeMap = {
         'excel_to_csv': '.xlsx,.xls',
         'csv_to_excel': '.csv',
@@ -580,13 +589,21 @@ export default {
         'pdf_decrypt': '.pdf',
         'pdf_ai_summarize': '.pdf',
         'image_compress': '.jpg,.jpeg,.png,.gif,.bmp,.webp',
-        'image_stitch': '.jpg,.jpeg,.png,.gif,.bmp,.webp',
-        'image_convert': '.jpg,.jpeg,.png,.gif,.bmp,.webp,.txt'
+        'image_stitch': '.jpg,.jpeg,.png,.gif,.bmp,.webp'
       }
       return typeMap[this.selectedMode] || ''
     },
     acceptedFileTypesDisplay() {
       if (!this.selectedMode) return ''
+      
+      if (this.selectedMode === 'image_convert') {
+        if (this.imageConvertFormat === 'ascii_to_image') {
+          return ''
+        } else {
+          return '图片 (.jpg, .jpeg, .png, .gif, .bmp, .webp)'
+        }
+      }
+      
       const typeMap = {
         'excel_to_csv': 'Excel (.xlsx, .xls)',
         'csv_to_excel': 'CSV (.csv)',
@@ -602,8 +619,7 @@ export default {
         'pdf_decrypt': 'PDF (.pdf)',
         'pdf_ai_summarize': 'PDF (.pdf)',
         'image_compress': '图片 (.jpg, .jpeg, .png, .gif, .bmp, .webp)',
-        'image_stitch': '图片 (.jpg, .jpeg, .png, .gif, .bmp, .webp)',
-        'image_convert': '图片/文本 (.jpg, .jpeg, .png, .gif, .bmp, .webp, .txt)'
+        'image_stitch': '图片 (.jpg, .jpeg, .png, .gif, .bmp, .webp)'
       }
       return typeMap[this.selectedMode] || ''
     },

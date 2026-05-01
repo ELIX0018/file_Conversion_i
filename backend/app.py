@@ -412,7 +412,9 @@ def get_job_status(job_id):
     }
     
     if job['status'] == 'completed' and job.get('result'):
-        response['result'] = job['result']
+        result = job['result']
+        if 'content' not in result:
+            response['result'] = result
     
     return jsonify(response)
 
@@ -830,12 +832,17 @@ def image_stitch(file_ids, stitch_mode, target_width, target_height):
     images = []
     filenames = []
     
+    try:
+        resample_method = Image.Resampling.LANCZOS
+    except AttributeError:
+        resample_method = Image.LANCZOS
+    
     for file_id in file_ids:
         if file_id in file_storage:
             file_data = file_storage[file_id]['content']
             filename = file_storage[file_id]['filename']
             img = Image.open(io.BytesIO(file_data))
-            img_resized = img.resize((target_width, target_height), Image.LANCZOS)
+            img_resized = img.resize((target_width, target_height), resample_method)
             images.append(img_resized)
             filenames.append(filename)
     

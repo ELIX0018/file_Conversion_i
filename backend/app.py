@@ -8,9 +8,14 @@ import urllib.parse
 import zipfile
 import requests
 import math
+import os
+import tempfile
 from PyPDF2 import PdfReader, PdfWriter, PdfMerger
 from PyPDF2._encryption import PasswordType
 from PIL import Image, ImageDraw, ImageFont
+from pydub import AudioSegment
+from bs4 import BeautifulSoup
+import speech_recognition as sr
 
 app = Flask(__name__)
 CORS(app)
@@ -1218,6 +1223,488 @@ def ascii_to_image_api():
         conversion_jobs.update_progress(job_id, 30)
         
         result = ascii_to_image(ascii_text, bg_color, text_color, font_size)
+        
+        conversion_jobs.update_progress(job_id, 70)
+        
+        conversion_jobs.set_status(job_id, 'completed', result={
+            'filename': result['filename'],
+            'content': result['content'],
+            'mime_type': result['mime_type']
+        })
+        
+        conversion_jobs.update_progress(job_id, 100)
+        
+        return jsonify({
+            'job_id': job_id,
+            'status': 'completed'
+        })
+        
+    except Exception as e:
+        conversion_jobs.set_status(job_id, 'failed', error=str(e))
+        return jsonify({
+            'job_id': job_id,
+            'status': 'failed',
+            'error': str(e)
+        }), 500
+
+def get_audio_format(filename):
+    ext = filename.rsplit('.', 1)[-1].lower() if '.' in filename else ''
+    format_map = {
+        'mp3': 'mp3',
+        'wav': 'wav',
+        'ogg': 'ogg',
+        'flac': 'flac',
+        'm4a': 'm4a',
+        'wma': 'wma',
+        'aac': 'aac'
+    }
+    return format_map.get(ext, 'mp3')
+
+def audio_merge(file_ids, output_format='mp3'):
+    audio_segments = []
+    filenames = []
+    
+    for file_id in file_ids:
+        if file_id in file_storage:
+            file_data = file_storage[file_id]['content']
+            filename = file_storage[file_id]['filename']
+            audio_format = get_audio_format(filename)
+            
+            with tempfile.NamedTemporaryFile(delete=False, suffix=f'.{audio_format}') as temp_file:
+                temp_file.write(file_data)
+                temp_file_path = temp_file.name
+            
+            try:
+                audio = AudioSegment.from_file(temp_file_path, format=audio_format)
+                audio_segments.append(audio)
+                filenames.append(filename)
+            finally:
+                if os.path.exists(temp_file_path):
+                    os.remove(temp_file_path)
+    
+    if not audio_segments:
+        raise ValueError("没有有效的音频文件")
+    
+    merged_audio = audio_segments[0]
+    for i in range(1, len(audio_segments)):
+        merged_audio += audio_segments[i]
+    
+    with tempfile.NamedTemporaryFile(delete=False, suffix=f'.{output_format}') as temp_output:
+        temp_output_path = temp_output.name
+    
+    try:
+        merged_audio.export(temp_output_path, format=output_format)
+        with open(temp_output_path, 'rb') as f:
+            result_data = f.read()
+    finally:
+        if os.path.exists(temp_output_path):
+            os.remove(temp_output_path)
+    
+    base_filename = filenames[0].rsplit('.', 1)[0] if '.' in filenames[0] else filenames[0]
+    output_filename = f"{base_filename}_merged.{output_format}"
+    
+    return {
+        'filename': output_filename,
+        'content': result_data,
+        'mime_type': f'audio/{output_format}'
+    }
+
+def audio_channel_switch(file_data, filename, channel_mode):
+    audio_format = get_audio_format(filename)
+    output_format = audio_format if audio_format in ['mp3', 'wav', 'ogg'] else 'mp3'
+    
+    with tempfile.NamedTemporaryFile(delete=False, suffix=f'.{audio_format}') as temp_file:
+        temp_file.write(file_data)
+        temp_file_path = temp_file.name
+    
+    try:
+        audio = AudioSegment.from_file(temp_file_path, format=audio_format)
+        audio = audio.set_channels(2)
+        frame_rate = audio.frame_rate
+        sample_width = audio.sample_width
+        
+        if channel_mode == 'left':
+            mono_channels = audio.split_to_mono()
+            left = mono_channels[0]
+            silent = AudioSegment.silent(duration=len(audio), frame_rate=frame_rate)
+            silent = silent.set_frame_rate(frame_rate).set_sample_width(sample_width)
+            result_audio = AudioSegment.from_mono_audiosegments(left, silent)
+        elif channel_mode == 'right':
+            mono_channels = audio.split_to_mono()
+            right = mono_channels[1] if len(mono_channels) > 1 else mono_channels[0]
+            silent = AudioSegment.silent(duration=len(audio), frame_rate=frame_rate)
+            silent = silent.set_frame_rate(frame_rate).set_sample_width(sample_width)
+            result_audio = AudioSegment.from_mono_audiosegments(silent, right)
+        elif channel_mode == 'center':
+            mono = audio.set_channels(1)
+            result_audio = mono.set_channels(2)
+        else:
+            result_audio = audio
+        
+        result_audio = result_audio.set_frame_rate(frame_rate).set_sample_width(sample_width)
+        
+        with tempfile.NamedTemporaryFile(delete=False, suffix=f'.{output_format}') as temp_output:
+            temp_output_path = temp_output.name
+        
+        try:
+            result_audio.export(temp_output_path, format=output_format)
+            with open(temp_output_path, 'rb') as f:
+                result_data = f.read()
+        finally:
+            if os.path.exists(temp_output_path):
+                os.remove(temp_output_path)
+        
+        base_filename = filename.rsplit('.', 1)[0] if '.' in filename else filename
+        output_filename = f"{base_filename}_{channel_mode}.{output_format}"
+        
+        return {
+            'filename': output_filename,
+            'content': result_data,
+            'mime_type': f'audio/{output_format}'
+        }
+    finally:
+        if os.path.exists(temp_file_path):
+            os.remove(temp_file_path)
+
+def audio_to_text(file_data, filename):
+    audio_format = get_audio_format(filename)
+    
+    with tempfile.NamedTemporaryFile(delete=False, suffix=f'.{audio_format}') as temp_file:
+        temp_file.write(file_data)
+        temp_file_path = temp_file.name
+    
+    try:
+        if audio_format != 'wav':
+            audio = AudioSegment.from_file(temp_file_path, format=audio_format)
+            wav_path = temp_file_path.rsplit('.', 1)[0] + '.wav'
+            audio.export(wav_path, format='wav')
+            temp_file_path = wav_path
+        
+        recognizer = sr.Recognizer()
+        
+        with sr.AudioFile(temp_file_path) as source:
+            audio_data = recognizer.record(source)
+        
+        try:
+            text = recognizer.recognize_sphinx(audio_data)
+        except sr.UnknownValueError:
+            text = "无法识别音频内容"
+        except sr.RequestError as e:
+            text = f"识别错误: {e}"
+        
+        base_filename = filename.rsplit('.', 1)[0] if '.' in filename else filename
+        output_filename = f"{base_filename}_transcript.txt"
+        
+        return {
+            'filename': output_filename,
+            'content': text.encode('utf-8'),
+            'mime_type': 'text/plain',
+            'transcript': text
+        }
+    finally:
+        if os.path.exists(temp_file_path):
+            os.remove(temp_file_path)
+
+def extract_audio_from_url(url):
+    try:
+        response = requests.get(url, headers={
+            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36'
+        }, timeout=30)
+        response.raise_for_status()
+        
+        soup = BeautifulSoup(response.text, 'html.parser')
+        audio_sources = []
+        
+        for audio_tag in soup.find_all('audio'):
+            src = audio_tag.get('src')
+            if src:
+                if not src.startswith('http'):
+                    if src.startswith('//'):
+                        src = 'https:' + src
+                    else:
+                        from urllib.parse import urljoin
+                        src = urljoin(url, src)
+                
+                title = audio_tag.get('title', '') or f"音频 {len(audio_sources) + 1}"
+                audio_sources.append({
+                    'title': title,
+                    'url': src,
+                    'type': 'audio_tag'
+                })
+            
+            for source_tag in audio_tag.find_all('source'):
+                src = source_tag.get('src')
+                if src:
+                    if not src.startswith('http'):
+                        if src.startswith('//'):
+                            src = 'https:' + src
+                        else:
+                            from urllib.parse import urljoin
+                            src = urljoin(url, src)
+                    
+                    title = f"音频源 {len(audio_sources) + 1}"
+                    audio_sources.append({
+                        'title': title,
+                        'url': src,
+                        'type': 'source_tag'
+                    })
+        
+        audio_extensions = ['.mp3', '.wav', '.ogg', '.flac', '.m4a', '.aac', '.wma']
+        for link in soup.find_all('a'):
+            href = link.get('href')
+            if href:
+                for ext in audio_extensions:
+                    if href.lower().endswith(ext):
+                        if not href.startswith('http'):
+                            if href.startswith('//'):
+                                href = 'https:' + href
+                            else:
+                                from urllib.parse import urljoin
+                                href = urljoin(url, href)
+                        
+                        title = link.get_text(strip=True) or f"音频链接 {len(audio_sources) + 1}"
+                        audio_sources.append({
+                            'title': title,
+                            'url': href,
+                            'type': 'link'
+                        })
+                        break
+        
+        return audio_sources
+    except Exception as e:
+        raise ValueError(f"解析网页失败: {str(e)}")
+
+def download_audio_from_url(audio_url):
+    try:
+        response = requests.get(audio_url, headers={
+            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36'
+        }, timeout=60, stream=True)
+        response.raise_for_status()
+        
+        content = response.content
+        
+        from urllib.parse import urlparse
+        parsed_url = urlparse(audio_url)
+        filename = os.path.basename(parsed_url.path)
+        if not filename or '.' not in filename:
+            content_type = response.headers.get('Content-Type', 'audio/mp3')
+            ext_map = {
+                'audio/mpeg': 'mp3',
+                'audio/mp3': 'mp3',
+                'audio/wav': 'wav',
+                'audio/ogg': 'ogg',
+                'audio/flac': 'flac',
+                'audio/m4a': 'm4a',
+                'audio/aac': 'aac'
+            }
+            ext = ext_map.get(content_type, 'mp3')
+            filename = f"audio_download.{ext}"
+        
+        return {
+            'filename': filename,
+            'content': content,
+            'mime_type': response.headers.get('Content-Type', 'audio/mp3')
+        }
+    except Exception as e:
+        raise ValueError(f"下载音频失败: {str(e)}")
+
+@app.route('/api/audio/merge', methods=['POST'])
+def audio_merge_api():
+    data = request.json
+    file_ids = data.get('file_ids', [])
+    output_format = data.get('output_format', 'mp3')
+    
+    if not file_ids or len(file_ids) < 2:
+        return jsonify({'error': '至少需要2个音频文件进行拼接'}), 400
+    
+    for file_id in file_ids:
+        if file_id not in file_storage:
+            return jsonify({'error': f'文件 {file_id} 不存在'}), 404
+    
+    job_id = conversion_jobs.create_job(file_ids[0])
+    conversion_jobs.update_progress(job_id, 10)
+    conversion_jobs.set_status(job_id, 'processing')
+    
+    try:
+        conversion_jobs.update_progress(job_id, 30)
+        
+        result = audio_merge(file_ids, output_format)
+        
+        conversion_jobs.update_progress(job_id, 70)
+        
+        conversion_jobs.set_status(job_id, 'completed', result={
+            'filename': result['filename'],
+            'content': result['content'],
+            'mime_type': result['mime_type']
+        })
+        
+        conversion_jobs.update_progress(job_id, 100)
+        
+        return jsonify({
+            'job_id': job_id,
+            'status': 'completed'
+        })
+        
+    except Exception as e:
+        conversion_jobs.set_status(job_id, 'failed', error=str(e))
+        return jsonify({
+            'job_id': job_id,
+            'status': 'failed',
+            'error': str(e)
+        }), 500
+
+@app.route('/api/audio/channel', methods=['POST'])
+def audio_channel_api():
+    data = request.json
+    file_id = data.get('file_id')
+    channel_mode = data.get('channel_mode', 'center')
+    
+    if not file_id:
+        return jsonify({'error': '缺少文件ID'}), 400
+    
+    if file_id not in file_storage:
+        return jsonify({'error': '文件不存在'}), 404
+    
+    valid_modes = ['left', 'right', 'center']
+    if channel_mode not in valid_modes:
+        return jsonify({'error': f'无效的声道模式，支持: {", ".join(valid_modes)}'}), 400
+    
+    job_id = conversion_jobs.create_job(file_id)
+    conversion_jobs.update_progress(job_id, 10)
+    conversion_jobs.set_status(job_id, 'processing')
+    
+    try:
+        file_data = file_storage[file_id]['content']
+        filename = file_storage[file_id]['filename']
+        
+        conversion_jobs.update_progress(job_id, 30)
+        
+        result = audio_channel_switch(file_data, filename, channel_mode)
+        
+        conversion_jobs.update_progress(job_id, 70)
+        
+        conversion_jobs.set_status(job_id, 'completed', result={
+            'filename': result['filename'],
+            'content': result['content'],
+            'mime_type': result['mime_type']
+        })
+        
+        conversion_jobs.update_progress(job_id, 100)
+        
+        return jsonify({
+            'job_id': job_id,
+            'status': 'completed'
+        })
+        
+    except Exception as e:
+        conversion_jobs.set_status(job_id, 'failed', error=str(e))
+        return jsonify({
+            'job_id': job_id,
+            'status': 'failed',
+            'error': str(e)
+        }), 500
+
+@app.route('/api/audio/to_text', methods=['POST'])
+def audio_to_text_api():
+    data = request.json
+    file_id = data.get('file_id')
+    
+    if not file_id:
+        return jsonify({'error': '缺少文件ID'}), 400
+    
+    if file_id not in file_storage:
+        return jsonify({'error': '文件不存在'}), 404
+    
+    job_id = conversion_jobs.create_job(file_id)
+    conversion_jobs.update_progress(job_id, 10)
+    conversion_jobs.set_status(job_id, 'processing')
+    
+    try:
+        file_data = file_storage[file_id]['content']
+        filename = file_storage[file_id]['filename']
+        
+        conversion_jobs.update_progress(job_id, 30)
+        
+        result = audio_to_text(file_data, filename)
+        
+        conversion_jobs.update_progress(job_id, 70)
+        
+        conversion_jobs.set_status(job_id, 'completed', result={
+            'filename': result['filename'],
+            'content': result['content'],
+            'mime_type': result['mime_type'],
+            'transcript': result['transcript']
+        })
+        
+        conversion_jobs.update_progress(job_id, 100)
+        
+        return jsonify({
+            'job_id': job_id,
+            'status': 'completed'
+        })
+        
+    except Exception as e:
+        conversion_jobs.set_status(job_id, 'failed', error=str(e))
+        return jsonify({
+            'job_id': job_id,
+            'status': 'failed',
+            'error': str(e)
+        }), 500
+
+@app.route('/api/audio/extract_from_url', methods=['POST'])
+def audio_extract_from_url_api():
+    data = request.json
+    url = data.get('url', '')
+    
+    if not url or not url.strip():
+        return jsonify({'error': '请提供有效的URL'}), 400
+    
+    job_id = conversion_jobs.create_job('url_extract')
+    conversion_jobs.update_progress(job_id, 10)
+    conversion_jobs.set_status(job_id, 'processing')
+    
+    try:
+        conversion_jobs.update_progress(job_id, 30)
+        
+        audio_sources = extract_audio_from_url(url)
+        
+        conversion_jobs.update_progress(job_id, 100)
+        
+        conversion_jobs.set_status(job_id, 'completed', result={
+            'audio_sources': audio_sources,
+            'source_url': url
+        })
+        
+        return jsonify({
+            'job_id': job_id,
+            'status': 'completed',
+            'audio_sources': audio_sources
+        })
+        
+    except Exception as e:
+        conversion_jobs.set_status(job_id, 'failed', error=str(e))
+        return jsonify({
+            'job_id': job_id,
+            'status': 'failed',
+            'error': str(e)
+        }), 500
+
+@app.route('/api/audio/download_from_url', methods=['POST'])
+def audio_download_from_url_api():
+    data = request.json
+    audio_url = data.get('audio_url', '')
+    
+    if not audio_url or not audio_url.strip():
+        return jsonify({'error': '请提供有效的音频URL'}), 400
+    
+    job_id = conversion_jobs.create_job('audio_download')
+    conversion_jobs.update_progress(job_id, 10)
+    conversion_jobs.set_status(job_id, 'processing')
+    
+    try:
+        conversion_jobs.update_progress(job_id, 30)
+        
+        result = download_audio_from_url(audio_url)
         
         conversion_jobs.update_progress(job_id, 70)
         

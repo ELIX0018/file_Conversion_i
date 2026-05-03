@@ -420,6 +420,16 @@ def get_job_status(job_id):
         result = job['result']
         if 'content' not in result:
             response['result'] = result
+        else:
+            if 'transcript' in result:
+                response['result'] = {
+                    'transcript': result['transcript']
+                }
+            if 'audio_sources' in result:
+                response['result'] = {
+                    'audio_sources': result.get('audio_sources', []),
+                    'source_url': result.get('source_url', '')
+                }
     
     return jsonify(response)
 
@@ -1263,59 +1273,77 @@ def get_audio_format(filename):
 def audio_merge(file_ids, output_format='mp3'):
     audio_segments = []
     filenames = []
+    temp_files = []
     
-    for file_id in file_ids:
-        if file_id in file_storage:
-            file_data = file_storage[file_id]['content']
-            filename = file_storage[file_id]['filename']
-            audio_format = get_audio_format(filename)
-            
-            with tempfile.NamedTemporaryFile(delete=False, suffix=f'.{audio_format}') as temp_file:
+    try:
+        for file_id in file_ids:
+            if file_id in file_storage:
+                file_data = file_storage[file_id]['content']
+                filename = file_storage[file_id]['filename']
+                audio_format = get_audio_format(filename)
+                
+                temp_file = tempfile.NamedTemporaryFile(delete=False, suffix=f'.{audio_format}')
                 temp_file.write(file_data)
                 temp_file_path = temp_file.name
-            
-            try:
+                temp_file.close()
+                temp_files.append(temp_file_path)
+                
                 audio = AudioSegment.from_file(temp_file_path, format=audio_format)
                 audio_segments.append(audio)
                 filenames.append(filename)
-            finally:
-                if os.path.exists(temp_file_path):
-                    os.remove(temp_file_path)
-    
-    if not audio_segments:
-        raise ValueError("没有有效的音频文件")
-    
-    merged_audio = audio_segments[0]
-    for i in range(1, len(audio_segments)):
-        merged_audio += audio_segments[i]
-    
-    with tempfile.NamedTemporaryFile(delete=False, suffix=f'.{output_format}') as temp_output:
+        
+        if not audio_segments:
+            raise ValueError("没有有效的音频文件")
+        
+        merged_audio = audio_segments[0]
+        for i in range(1, len(audio_segments)):
+            merged_audio += audio_segments[i]
+        
+        del audio_segments
+        import gc
+        gc.collect()
+        
+        temp_output = tempfile.NamedTemporaryFile(delete=False, suffix=f'.{output_format}')
         temp_output_path = temp_output.name
-    
-    try:
-        merged_audio.export(temp_output_path, format=output_format)
-        with open(temp_output_path, 'rb') as f:
-            result_data = f.read()
+        temp_output.close()
+        
+        try:
+            merged_audio.export(temp_output_path, format=output_format)
+            with open(temp_output_path, 'rb') as f:
+                result_data = f.read()
+        finally:
+            if os.path.exists(temp_output_path):
+                try:
+                    os.remove(temp_output_path)
+                except:
+                    pass
+        
+        base_filename = filenames[0].rsplit('.', 1)[0] if '.' in filenames[0] else filenames[0]
+        output_filename = f"{base_filename}_merged.{output_format}"
+        
+        return {
+            'filename': output_filename,
+            'content': result_data,
+            'mime_type': f'audio/{output_format}'
+        }
     finally:
-        if os.path.exists(temp_output_path):
-            os.remove(temp_output_path)
-    
-    base_filename = filenames[0].rsplit('.', 1)[0] if '.' in filenames[0] else filenames[0]
-    output_filename = f"{base_filename}_merged.{output_format}"
-    
-    return {
-        'filename': output_filename,
-        'content': result_data,
-        'mime_type': f'audio/{output_format}'
-    }
+        import gc
+        gc.collect()
+        for temp_file_path in temp_files:
+            if os.path.exists(temp_file_path):
+                try:
+                    os.remove(temp_file_path)
+                except:
+                    pass
 
 def audio_channel_switch(file_data, filename, channel_mode):
     audio_format = get_audio_format(filename)
     output_format = audio_format if audio_format in ['mp3', 'wav', 'ogg'] else 'mp3'
     
-    with tempfile.NamedTemporaryFile(delete=False, suffix=f'.{audio_format}') as temp_file:
-        temp_file.write(file_data)
-        temp_file_path = temp_file.name
+    temp_file = tempfile.NamedTemporaryFile(delete=False, suffix=f'.{audio_format}')
+    temp_file.write(file_data)
+    temp_file_path = temp_file.name
+    temp_file.close()
     
     try:
         audio = AudioSegment.from_file(temp_file_path, format=audio_format)
@@ -1343,8 +1371,13 @@ def audio_channel_switch(file_data, filename, channel_mode):
         
         result_audio = result_audio.set_frame_rate(frame_rate).set_sample_width(sample_width)
         
-        with tempfile.NamedTemporaryFile(delete=False, suffix=f'.{output_format}') as temp_output:
-            temp_output_path = temp_output.name
+        del audio
+        import gc
+        gc.collect()
+        
+        temp_output = tempfile.NamedTemporaryFile(delete=False, suffix=f'.{output_format}')
+        temp_output_path = temp_output.name
+        temp_output.close()
         
         try:
             result_audio.export(temp_output_path, format=output_format)
@@ -1352,7 +1385,10 @@ def audio_channel_switch(file_data, filename, channel_mode):
                 result_data = f.read()
         finally:
             if os.path.exists(temp_output_path):
-                os.remove(temp_output_path)
+                try:
+                    os.remove(temp_output_path)
+                except:
+                    pass
         
         base_filename = filename.rsplit('.', 1)[0] if '.' in filename else filename
         output_filename = f"{base_filename}_{channel_mode}.{output_format}"
@@ -1363,15 +1399,23 @@ def audio_channel_switch(file_data, filename, channel_mode):
             'mime_type': f'audio/{output_format}'
         }
     finally:
+        import gc
+        gc.collect()
         if os.path.exists(temp_file_path):
-            os.remove(temp_file_path)
+            try:
+                os.remove(temp_file_path)
+            except:
+                pass
 
 def audio_to_text(file_data, filename):
     audio_format = get_audio_format(filename)
+    temp_files = []
     
-    with tempfile.NamedTemporaryFile(delete=False, suffix=f'.{audio_format}') as temp_file:
-        temp_file.write(file_data)
-        temp_file_path = temp_file.name
+    temp_file = tempfile.NamedTemporaryFile(delete=False, suffix=f'.{audio_format}')
+    temp_file.write(file_data)
+    temp_file_path = temp_file.name
+    temp_file.close()
+    temp_files.append(temp_file_path)
     
     try:
         if audio_format != 'wav':
@@ -1379,6 +1423,10 @@ def audio_to_text(file_data, filename):
             wav_path = temp_file_path.rsplit('.', 1)[0] + '.wav'
             audio.export(wav_path, format='wav')
             temp_file_path = wav_path
+            temp_files.append(wav_path)
+            del audio
+            import gc
+            gc.collect()
         
         recognizer = sr.Recognizer()
         
@@ -1402,8 +1450,14 @@ def audio_to_text(file_data, filename):
             'transcript': text
         }
     finally:
-        if os.path.exists(temp_file_path):
-            os.remove(temp_file_path)
+        import gc
+        gc.collect()
+        for file_path in temp_files:
+            if os.path.exists(file_path):
+                try:
+                    os.remove(file_path)
+                except:
+                    pass
 
 def extract_audio_from_url(url):
     try:

@@ -452,9 +452,29 @@
                   v-model="audioExtractUrl" 
                   placeholder="请输入网页URL，例如：https://example.com/page"
                   class="form-input"
+                  @keyup.enter="startConversion"
                 />
-                <p class="form-hint">输入包含音频资源的网页地址</p>
+                <p class="form-hint">输入包含音频资源的网页地址，按回车或点击按钮开始提取</p>
               </div>
+            </div>
+            
+            <!-- 提取操作按钮 -->
+            <div class="action-buttons" style="margin-top: 20px;">
+              <button 
+                class="convert-btn" 
+                :disabled="isConverting || !audioExtractUrl.trim()"
+                @click="startConversion"
+              >
+                <span v-if="!isConverting">开始提取</span>
+                <span v-if="isConverting">提取中...</span>
+              </button>
+              <button 
+                class="clear-btn" 
+                :disabled="isConverting"
+                @click="clearAudioExtract"
+              >
+                清空
+              </button>
             </div>
             
             <!-- 提取到的音频列表 -->
@@ -1608,6 +1628,12 @@ export default {
         document.body.removeChild(textarea)
         this.showSuccess('文字已复制到剪贴板')
       }
+    },
+    clearAudioExtract() {
+      this.audioExtractUrl = ''
+      this.extractedAudioSources = []
+      this.clearError()
+      this.clearSuccess()
     },
     async handleAudioMerge() {
       const fileIds = []

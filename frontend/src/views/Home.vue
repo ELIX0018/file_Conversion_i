@@ -42,6 +42,18 @@
             <span class="mode-label">{{ mode.label }}</span>
           </div>
         </div>
+        <div class="conversion-group">
+          <h4>音频处理</h4>
+          <div 
+            v-for="mode in audioModes" 
+            :key="mode.value"
+            class="mode-item"
+            :class="{ 'active': selectedMode === mode.value }"
+            @click="selectMode(mode.value)"
+          >
+            <span class="mode-label">{{ mode.label }}</span>
+          </div>
+        </div>
       </div>
     </div>
 
@@ -376,7 +388,118 @@
             </div>
           </div>
 
-          <div class="upload-zone" v-if="imageConvertFormat !== 'ascii_to_image'" @click="triggerUpload" @dragover.prevent @drop.prevent="handleDrop">
+          <!-- 音频拼接模式 -->
+          <div class="pdf-options image-config-section" v-if="selectedMode === 'audio_merge'">
+            <div class="option-info">
+              <p>上传多个音频文件，按列表顺序拼接。拖拽文件可调整顺序。</p>
+            </div>
+            <div class="image-config-form">
+              <div class="form-group">
+                <label>输出格式：</label>
+                <select v-model="audioMergeOutputFormat" class="form-select">
+                  <option value="mp3">MP3</option>
+                  <option value="wav">WAV</option>
+                  <option value="ogg">OGG</option>
+                </select>
+              </div>
+            </div>
+          </div>
+
+          <!-- 声道切换模式 -->
+          <div class="pdf-options image-config-section" v-if="selectedMode === 'audio_channel'">
+            <div class="option-info">
+              <p>上传音频文件，选择目标声道模式进行转换。</p>
+            </div>
+            <div class="image-config-form">
+              <div class="form-group">
+                <label>声道模式：</label>
+                <div class="stitch-mode-group">
+                  <label class="stitch-mode-option">
+                    <input type="radio" v-model="audioChannelMode" value="left" />
+                    <span>左声道</span>
+                  </label>
+                  <label class="stitch-mode-option">
+                    <input type="radio" v-model="audioChannelMode" value="right" />
+                    <span>右声道</span>
+                  </label>
+                  <label class="stitch-mode-option">
+                    <input type="radio" v-model="audioChannelMode" value="center" />
+                    <span>中间声道（双声道）</span>
+                  </label>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- 语音转文字模式 -->
+          <div class="pdf-options image-config-section" v-if="selectedMode === 'audio_to_text'">
+            <div class="option-info">
+              <p>上传音频文件，系统将自动识别语音内容并转换为文字。</p>
+              <p class="form-hint">支持格式：MP3, WAV, OGG, FLAC, M4A, AAC</p>
+            </div>
+          </div>
+
+          <!-- 音频提取模式 -->
+          <div class="pdf-options image-config-section" v-if="selectedMode === 'audio_extract'">
+            <div class="option-info">
+              <p>输入网页链接，系统将自动解析页面中的音频资源并列出供下载。</p>
+            </div>
+            <div class="image-config-form">
+              <div class="form-group">
+                <label>网页链接：</label>
+                <input 
+                  type="text" 
+                  v-model="audioExtractUrl" 
+                  placeholder="请输入网页URL，例如：https://example.com/page"
+                  class="form-input"
+                />
+                <p class="form-hint">输入包含音频资源的网页地址</p>
+              </div>
+            </div>
+            
+            <!-- 提取到的音频列表 -->
+            <div class="extracted-audio-list" v-if="extractedAudioSources.length > 0">
+              <h3>提取到的音频资源 ({{ extractedAudioSources.length }})</h3>
+              <div class="audio-items">
+                <div 
+                  v-for="(audio, index) in extractedAudioSources" 
+                  :key="index"
+                  class="audio-item"
+                >
+                  <div class="audio-info">
+                    <span class="audio-title">{{ audio.title }}</span>
+                    <span class="audio-type">{{ audio.type === 'audio_tag' ? '内嵌音频' : audio.type === 'source_tag' ? '音频源' : '链接音频' }}</span>
+                  </div>
+                  <div class="audio-actions">
+                    <button class="download-btn" @click="downloadExtractedAudio(audio.url, audio.title)">
+                      下载
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- 语音转文字结果展示 -->
+          <div class="summary-result" v-if="transcriptResult">
+            <h3>语音转文字结果</h3>
+            <div class="summary-content">
+              <h4>转换结果：</h4>
+              <div class="summary-text">
+                <pre>{{ transcriptResult }}</pre>
+              </div>
+            </div>
+            <div class="summary-actions">
+              <button 
+                class="copy-summary-btn" 
+                @click="copyTranscript"
+              >
+                复制文字
+              </button>
+            </div>
+          </div>
+
+          <div class="upload-zone" v-if="imageConvertFormat !== 'ascii_to_image' && selectedMode !== 'audio_extract'" @click="triggerUpload" @dragover.prevent @drop.prevent="handleDrop">
             <input 
               type="file" 
               ref="fileInput"
@@ -545,6 +668,12 @@ export default {
         { value: 'image_stitch', label: '图片拼接' },
         { value: 'image_convert', label: '图片格式转换' }
       ],
+      audioModes: [
+        { value: 'audio_merge', label: '音频拼接' },
+        { value: 'audio_channel', label: '声道切换' },
+        { value: 'audio_to_text', label: '语音转文字' },
+        { value: 'audio_extract', label: '音频提取（从URL）' }
+      ],
       imageCompressQuality: 80,
       imageStitchMode: 'horizontal',
       imageStitchTargetWidth: 800,
@@ -554,12 +683,17 @@ export default {
       asciiToImageText: '',
       asciiToImageBgColor: '#ffffff',
       asciiToImageTextColor: '#000000',
-      asciiToImageFontSize: 12
+      asciiToImageFontSize: 12,
+      audioMergeOutputFormat: 'mp3',
+      audioChannelMode: 'center',
+      audioExtractUrl: '',
+      extractedAudioSources: [],
+      transcriptResult: null
     }
   },
   computed: {
     currentModeLabel() {
-      const allModes = [...this.tableModes, ...this.pdfModes, ...this.imageModes]
+      const allModes = [...this.tableModes, ...this.pdfModes, ...this.imageModes, ...this.audioModes]
       const mode = allModes.find(m => m.value === this.selectedMode)
       return mode ? mode.label : ''
     },
@@ -572,6 +706,10 @@ export default {
         } else {
           return '.jpg,.jpeg,.png,.gif,.bmp,.webp'
         }
+      }
+      
+      if (this.selectedMode === 'audio_extract') {
+        return ''
       }
       
       const typeMap = {
@@ -589,7 +727,10 @@ export default {
         'pdf_decrypt': '.pdf',
         'pdf_ai_summarize': '.pdf',
         'image_compress': '.jpg,.jpeg,.png,.gif,.bmp,.webp',
-        'image_stitch': '.jpg,.jpeg,.png,.gif,.bmp,.webp'
+        'image_stitch': '.jpg,.jpeg,.png,.gif,.bmp,.webp',
+        'audio_merge': '.mp3,.wav,.ogg,.flac,.m4a,.aac,.wma',
+        'audio_channel': '.mp3,.wav,.ogg,.flac,.m4a,.aac,.wma',
+        'audio_to_text': '.mp3,.wav,.ogg,.flac,.m4a,.aac,.wma'
       }
       return typeMap[this.selectedMode] || ''
     },
@@ -602,6 +743,10 @@ export default {
         } else {
           return '图片 (.jpg, .jpeg, .png, .gif, .bmp, .webp)'
         }
+      }
+      
+      if (this.selectedMode === 'audio_extract') {
+        return ''
       }
       
       const typeMap = {
@@ -619,7 +764,10 @@ export default {
         'pdf_decrypt': 'PDF (.pdf)',
         'pdf_ai_summarize': 'PDF (.pdf)',
         'image_compress': '图片 (.jpg, .jpeg, .png, .gif, .bmp, .webp)',
-        'image_stitch': '图片 (.jpg, .jpeg, .png, .gif, .bmp, .webp)'
+        'image_stitch': '图片 (.jpg, .jpeg, .png, .gif, .bmp, .webp)',
+        'audio_merge': '音频 (.mp3, .wav, .ogg, .flac, .m4a, .aac)',
+        'audio_channel': '音频 (.mp3, .wav, .ogg, .flac, .m4a, .aac)',
+        'audio_to_text': '音频 (.mp3, .wav, .ogg, .flac, .m4a, .aac)'
       }
       return typeMap[this.selectedMode] || ''
     },
@@ -654,6 +802,12 @@ export default {
         }
         return true
       }
+      if (this.selectedMode === 'audio_merge') {
+        return this.uploadedFiles.length >= 2
+      }
+      if (this.selectedMode === 'audio_extract') {
+        return this.audioExtractUrl.trim() !== ''
+      }
       return true
     }
   },
@@ -683,6 +837,11 @@ export default {
       this.asciiToImageBgColor = '#ffffff'
       this.asciiToImageTextColor = '#000000'
       this.asciiToImageFontSize = 12
+      this.audioMergeOutputFormat = 'mp3'
+      this.audioChannelMode = 'center'
+      this.audioExtractUrl = ''
+      this.extractedAudioSources = []
+      this.transcriptResult = null
     },
     triggerUpload() {
       this.$refs.fileInput.click()
@@ -804,6 +963,44 @@ export default {
       this.successMessage = ''
     },
     async startConversion() {
+      if (this.selectedMode === 'audio_extract') {
+        if (!this.audioExtractUrl.trim() || this.isConverting) return
+        
+        this.clearError()
+        this.clearSuccess()
+        this.isConverting = true
+        this.totalProgress = 0
+        
+        try {
+          await this.handleAudioExtract()
+          this.showSuccess('音频提取完成')
+        } catch (error) {
+          console.error('Audio extract error:', error)
+          let errorMsg = '处理失败'
+          
+          if (error.response) {
+            if (error.response.data && error.response.data.error) {
+              errorMsg = error.response.data.error
+            } else if (error.response.status === 400) {
+              errorMsg = '请求参数错误，请检查输入'
+            } else if (error.response.status === 404) {
+              errorMsg = '资源不存在'
+            } else if (error.response.status === 500) {
+              errorMsg = '服务器内部错误'
+            } else {
+              errorMsg = `请求失败: ${error.response.status}`
+            }
+          } else if (error.message) {
+            errorMsg = `处理失败: ${error.message}`
+          }
+          
+          this.showError(errorMsg)
+        }
+        
+        this.isConverting = false
+        return
+      }
+      
       if (this.uploadedFiles.length === 0 || this.isConverting) return
       
       this.clearError()
@@ -864,6 +1061,15 @@ export default {
         } else if (this.selectedMode === 'image_convert') {
           await this.handleImageConvert()
           this.showSuccess('处理完成，文件已自动下载')
+        } else if (this.selectedMode === 'audio_merge') {
+          await this.handleAudioMerge()
+          this.showSuccess('处理完成，文件已自动下载')
+        } else if (this.selectedMode === 'audio_channel') {
+          await this.handleAudioChannel()
+          this.showSuccess('处理完成，文件已自动下载')
+        } else if (this.selectedMode === 'audio_to_text') {
+          await this.handleAudioToText()
+          this.showSuccess('语音转文字完成')
         } else {
           await this.handleStandardConversion()
           this.showSuccess('处理完成，文件已自动下载')
@@ -1385,6 +1591,179 @@ export default {
         document.execCommand('copy')
         document.body.removeChild(textarea)
         this.showSuccess('摘要已复制到剪贴板')
+      }
+    },
+    async copyTranscript() {
+      if (!this.transcriptResult) return
+      
+      try {
+        await navigator.clipboard.writeText(this.transcriptResult)
+        this.showSuccess('文字已复制到剪贴板')
+      } catch (error) {
+        const textarea = document.createElement('textarea')
+        textarea.value = this.transcriptResult
+        document.body.appendChild(textarea)
+        textarea.select()
+        document.execCommand('copy')
+        document.body.removeChild(textarea)
+        this.showSuccess('文字已复制到剪贴板')
+      }
+    },
+    async handleAudioMerge() {
+      const fileIds = []
+      
+      for (let i = 0; i < this.uploadedFiles.length; i++) {
+        const fileItem = this.uploadedFiles[i]
+        fileItem.status = 'processing'
+        
+        try {
+          const uploadResponse = await this.uploadFile(fileItem.file)
+          fileItem.fileId = uploadResponse.data.file_id
+          fileIds.push(fileItem.fileId)
+          
+          this.totalProgress = Math.round(((i + 1) / (this.uploadedFiles.length + 1)) * 100)
+        } catch (error) {
+          fileItem.status = 'error'
+          throw error
+        }
+      }
+
+      this.totalProgress = 80
+
+      try {
+        const mergeResponse = await axios.post('/api/audio/merge', {
+          file_ids: fileIds,
+          output_format: this.audioMergeOutputFormat
+        })
+        
+        const jobId = mergeResponse.data.job_id
+        await this.waitForCompletion(jobId)
+        await this.downloadFile(jobId)
+        
+        for (let fileItem of this.uploadedFiles) {
+          fileItem.status = 'success'
+        }
+        
+        this.totalProgress = 100
+      } catch (error) {
+        for (let fileItem of this.uploadedFiles) {
+          if (fileItem.status === 'processing') {
+            fileItem.status = 'error'
+          }
+        }
+        throw error
+      }
+    },
+    async handleAudioChannel() {
+      const fileItem = this.uploadedFiles[0]
+      fileItem.status = 'processing'
+
+      try {
+        const uploadResponse = await this.uploadFile(fileItem.file)
+        fileItem.fileId = uploadResponse.data.file_id
+        this.totalProgress = 30
+
+        const channelResponse = await axios.post('/api/audio/channel', {
+          file_id: fileItem.fileId,
+          channel_mode: this.audioChannelMode
+        })
+
+        this.totalProgress = 70
+        const jobId = channelResponse.data.job_id
+        await this.waitForCompletion(jobId)
+        await this.downloadFile(jobId)
+        
+        fileItem.status = 'success'
+        this.totalProgress = 100
+      } catch (error) {
+        fileItem.status = 'error'
+        throw error
+      }
+    },
+    async handleAudioToText() {
+      const fileItem = this.uploadedFiles[0]
+      fileItem.status = 'processing'
+
+      try {
+        const uploadResponse = await this.uploadFile(fileItem.file)
+        fileItem.fileId = uploadResponse.data.file_id
+        this.totalProgress = 30
+
+        const textResponse = await axios.post('/api/audio/to_text', {
+          file_id: fileItem.fileId
+        })
+
+        this.totalProgress = 70
+        const jobId = textResponse.data.job_id
+        const result = await this.waitForCompletionWithResult(jobId)
+        
+        this.transcriptResult = result.transcript
+        
+        fileItem.status = 'success'
+        this.totalProgress = 100
+      } catch (error) {
+        fileItem.status = 'error'
+        throw error
+      }
+    },
+    async handleAudioExtract() {
+      this.totalProgress = 10
+      
+      try {
+        const extractResponse = await axios.post('/api/audio/extract_from_url', {
+          url: this.audioExtractUrl
+        })
+        
+        this.totalProgress = 100
+        
+        const jobId = extractResponse.data.job_id
+        const result = await this.waitForCompletionWithResult(jobId)
+        
+        this.extractedAudioSources = result.audio_sources || []
+        
+      } catch (error) {
+        throw error
+      }
+    },
+    async downloadExtractedAudio(audioUrl, title) {
+      try {
+        this.isConverting = true
+        this.totalProgress = 10
+        
+        const downloadResponse = await axios.post('/api/audio/download_from_url', {
+          audio_url: audioUrl
+        })
+        
+        this.totalProgress = 70
+        const jobId = downloadResponse.data.job_id
+        await this.waitForCompletion(jobId)
+        await this.downloadFile(jobId)
+        
+        this.showSuccess('音频下载完成')
+        this.totalProgress = 100
+      } catch (error) {
+        console.error('Download extracted audio error:', error)
+        let errorMsg = '下载失败'
+        
+        if (error.response) {
+          if (error.response.data && error.response.data.error) {
+            errorMsg = error.response.data.error
+          } else if (error.response.status === 400) {
+            errorMsg = '请求参数错误'
+          } else if (error.response.status === 404) {
+            errorMsg = '资源不存在'
+          } else if (error.response.status === 500) {
+            errorMsg = '服务器内部错误'
+          } else {
+            errorMsg = `请求失败: ${error.response.status}`
+          }
+        } else if (error.message) {
+          errorMsg = `下载失败: ${error.message}`
+        }
+        
+        this.showError(errorMsg)
+      } finally {
+        this.isConverting = false
       }
     }
   }

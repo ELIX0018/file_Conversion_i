@@ -421,15 +421,12 @@ def get_job_status(job_id):
         if 'content' not in result:
             response['result'] = result
         else:
+            response['result'] = {}
             if 'transcript' in result:
-                response['result'] = {
-                    'transcript': result['transcript']
-                }
+                response['result']['transcript'] = result['transcript']
             if 'audio_sources' in result:
-                response['result'] = {
-                    'audio_sources': result.get('audio_sources', []),
-                    'source_url': result.get('source_url', '')
-                }
+                response['result']['audio_sources'] = result.get('audio_sources', [])
+                response['result']['source_url'] = result.get('source_url', '')
     
     return jsonify(response)
 
@@ -1460,6 +1457,9 @@ def audio_to_text(file_data, filename):
                     pass
 
 def extract_audio_from_url(url):
+    from urllib.parse import urljoin, urlparse
+    import re
+    
     try:
         response = requests.get(url, headers={
             'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36'
@@ -1468,61 +1468,142 @@ def extract_audio_from_url(url):
         
         soup = BeautifulSoup(response.text, 'html.parser')
         audio_sources = []
+        seen_urls = set()
+        
+        def normalize_url(src_url, base_url):
+            if not src_url:
+                return None
+            src_url = src_url.strip()
+            if not src_url:
+                return None
+            if src_url.startswith('//'):
+                src_url = 'https:' + src_url
+            elif not src_url.startswith('http'):
+                src_url = urljoin(base_url, src_url)
+            return src_url
+        
+        def add_audio_source(src_url, title, source_type):
+            if src_url and src_url not in seen_urls:
+                seen_urls.add(src_url)
+                audio_sources.append({
+                    'title': title or f"音频 {len(audio_sources) + 1}",
+                    'url': src_url,
+                    'type': source_type
+                })
         
         for audio_tag in soup.find_all('audio'):
             src = audio_tag.get('src')
             if src:
-                if not src.startswith('http'):
-                    if src.startswith('//'):
-                        src = 'https:' + src
-                    else:
-                        from urllib.parse import urljoin
-                        src = urljoin(url, src)
-                
-                title = audio_tag.get('title', '') or f"音频 {len(audio_sources) + 1}"
-                audio_sources.append({
-                    'title': title,
-                    'url': src,
-                    'type': 'audio_tag'
-                })
+                normalized_url = normalize_url(src, url)
+                if normalized_url:
+                    title = audio_tag.get('title', '') or audio_tag.get('name', '') or f"音频 {len(audio_sources) + 1}"
+                    add_audio_source(normalized_url, title, 'audio_tag')
             
             for source_tag in audio_tag.find_all('source'):
                 src = source_tag.get('src')
                 if src:
-                    if not src.startswith('http'):
-                        if src.startswith('//'):
-                            src = 'https:' + src
-                        else:
-                            from urllib.parse import urljoin
-                            src = urljoin(url, src)
-                    
-                    title = f"音频源 {len(audio_sources) + 1}"
-                    audio_sources.append({
-                        'title': title,
-                        'url': src,
-                        'type': 'source_tag'
-                    })
+                    normalized_url = normalize_url(src, url)
+                    if normalized_url:
+                        media_type = source_tag.get('type', '')
+                        title = f"音频源 {len(audio_sources) + 1}"
+                        if media_type:
+                            title += f" ({media_type})"
+                        add_audio_source(normalized_url, title, 'source_tag')
         
-        audio_extensions = ['.mp3', '.wav', '.ogg', '.flac', '.m4a', '.aac', '.wma']
+        for video_tag in soup.find_all('video'):
+            src = video_tag.get('src')
+            if src:
+                normalized_url = normalize_url(src, url)
+                if normalized_url:
+                    title = video_tag.get('title', '') or video_tag.get('name', '') or f"视频音频 {len(audio_sources) + 1}"
+                    add_audio_source(normalized_url, title, 'video_tag')
+            
+            for source_tag in video_tag.find_all('source'):
+                src = source_tag.get('src')
+                if src:
+                    normalized_url = normalize_url(src, url)
+                    if normalized_url:
+                        media_type = source_tag.get('type', '')
+                        title = f"视频音频源 {len(audio_sources) + 1}"
+                        if media_type:
+                            title += f" ({media_type})"
+                        add_audio_source(normalized_url, title, 'video_source')
+        
+        audio_extensions = ['.mp3', '.wav', '.ogg', '.flac', '.m4a', '.aac', '.wma', '.opus', '.webm']
         for link in soup.find_all('a'):
             href = link.get('href')
             if href:
                 for ext in audio_extensions:
                     if href.lower().endswith(ext):
-                        if not href.startswith('http'):
-                            if href.startswith('//'):
-                                href = 'https:' + href
-                            else:
-                                from urllib.parse import urljoin
-                                href = urljoin(url, href)
-                        
-                        title = link.get_text(strip=True) or f"音频链接 {len(audio_sources) + 1}"
-                        audio_sources.append({
-                            'title': title,
-                            'url': href,
-                            'type': 'link'
-                        })
+                        normalized_url = normalize_url(href, url)
+                        if normalized_url:
+                            title = link.get_text(strip=True) or link.get('title', '') or f"音频链接 {len(audio_sources) + 1}"
+                            add_audio_source(normalized_url, title, 'link')
                         break
+        
+        for meta_tag in soup.find_all('meta'):
+            property_attr = meta_tag.get('property', '')
+            name_attr = meta_tag.get('name', '')
+            content = meta_tag.get('content', '')
+            
+            if content and (
+                'audio' in property_attr.lower() or
+                'music' in property_attr.lower() or
+                'audio' in name_attr.lower() or
+                'music' in name_attr.lower()
+            ):
+                for ext in audio_extensions:
+                    if ext in content.lower():
+                        normalized_url = normalize_url(content, url)
+                        if normalized_url:
+                            title = f"元数据音频 {len(audio_sources) + 1}"
+                            add_audio_source(normalized_url, title, 'meta')
+                        break
+        
+        for link_tag in soup.find_all('link'):
+            href = link_tag.get('href', '')
+            rel = link_tag.get('rel', [])
+            
+            if href:
+                rel_str = str(rel).lower() if rel else ''
+                if 'audio' in rel_str or 'music' in rel_str:
+                    normalized_url = normalize_url(href, url)
+                    if normalized_url:
+                        title = f"链接音频 {len(audio_sources) + 1}"
+                        add_audio_source(normalized_url, title, 'link_tag')
+                
+                for ext in audio_extensions:
+                    if href.lower().endswith(ext):
+                        normalized_url = normalize_url(href, url)
+                        if normalized_url:
+                            title = link_tag.get('title', '') or f"音频资源 {len(audio_sources) + 1}"
+                            add_audio_source(normalized_url, title, 'link_tag')
+                        break
+        
+        audio_patterns = [
+            r'(?:["\'])(https?://[^\s"\']+\.(?:mp3|wav|ogg|flac|m4a|aac|wma|opus|webm))(?:["\'])',
+            r'(?:["\'])([^\s"\']+\.(?:mp3|wav|ogg|flac|m4a|aac|wma|opus|webm))(?:["\'])'
+        ]
+        
+        html_text = response.text
+        for pattern in audio_patterns:
+            matches = re.findall(pattern, html_text, re.IGNORECASE)
+            for match in matches:
+                if match:
+                    normalized_url = normalize_url(match, url)
+                    if normalized_url:
+                        add_audio_source(normalized_url, f"嵌入音频 {len(audio_sources) + 1}", 'embedded')
+        
+        iframe_tags = soup.find_all('iframe')
+        for iframe in iframe_tags:
+            src = iframe.get('src', '')
+            if src:
+                src_lower = src.lower()
+                if 'soundcloud' in src_lower or 'youtube' in src_lower or 'vimeo' in src_lower or 'audio' in src_lower or 'music' in src_lower:
+                    normalized_url = normalize_url(src, url)
+                    if normalized_url:
+                        title = iframe.get('title', '') or f"嵌入播放器 {len(audio_sources) + 1}"
+                        add_audio_source(normalized_url, title, 'iframe')
         
         return audio_sources
     except Exception as e:
